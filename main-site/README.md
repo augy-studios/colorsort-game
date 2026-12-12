@@ -12,8 +12,8 @@ the files are served as they are, and `api/` holds the serverless functions.
 | `css/theme.css` | The uwuapps theme, verbatim from `docs/uwuapps-theme.md`, time-based mode included. |
 | `css/style.css` | Layout, the Edge Tray, the flat board. Fixed-meaning colours (QR, metal, heart) are tokens at the top. |
 | `js/` | ES modules, below. |
-| `api/` | The API, below. |
-| `vendor/` | three.js (MIT) and PeerJS 1.5.4 (MIT), served from here so they are precached. |
+| `api/` | The API and the relay credentials, below. |
+| `vendor/` | three.js (MIT) and PeerJS 1.5.4 (MIT), served from here so they are precached. PeerJS's default TURN servers are taken out; see *Party games*. |
 | `fonts/` | Jua, self-hosted, with its licence. |
 | `images/` | Manifest screenshots. |
 | `UCS-main.png`, `UCS-192.png`, `UCS-512.png`, `favicon.ico` | The icon, kept inside the circle a round mask leaves. |
@@ -38,7 +38,7 @@ server always agree on a level.
 | `queue.js` | Finished levels on their way to the server, kept until they get there. |
 | `replay.js` | The instant replay, and sharing replays. |
 | `party.js` | Party games on top of `p2p.js`: hosting, joining, the lobby, races and turns. |
-| `p2p.js` | Pairing over PeerJS, STUN only, verbatim from `docs/STUN-p2p-spec.md`. |
+| `p2p.js` | Pairing over PeerJS, from `docs/STUN-p2p-spec.md`, with the TURN fallback of `docs/CFTURN-p2p-spec.md`. |
 | `qr.js` | QR encoder for the join link, from uwuPromptr, so it works offline. |
 | `tray.js` | The Edge Tray (`docs/edge-tray-spec.md`). |
 | `api.js`, `leaderboard.js`, `settings.js` | The API client, and the leaderboard and settings windows, after MRT Station Guesser's. |
@@ -145,13 +145,43 @@ board with `rules.js` and sends each guest a snapshot 20 times a second;
 hidden nuts are sent as hidden, and the seed only at the end. Everyone gets
 the replay, to watch or share. Party games never go on the leaderboard.
 
-Pairing follows `docs/STUN-p2p-spec.md`, the way uwuPromptr's remote pairs:
-STUN only, no TURN relay. **Everyone has to be on the same network**: the
-same wifi, or one device sharing a hotspot and the others joining it.
+Pairing follows `docs/STUN-p2p-spec.md` and `docs/CFTURN-p2p-spec.md`, the
+way uwuPromptr's remote pairs. The same wifi, or a hotspot from one device, is
+still the most reliable; different networks usually work through the relay.
+
+**Direct first, relay second.** A guest first tries for 15 seconds with STUN
+only, which works on the same wifi or a hotspot. If that cannot reach the
+host, it fetches TURN credentials from `/api/turn` and tries once more, for
+20 seconds, with Cloudflare's relay added. The screen says "Trying another
+route." meanwhile, and never shows the failure in between. After 5 seconds of
+a slow direct attempt the credentials are fetched ahead. A code that needed
+the relay is remembered for the tab (sessionStorage), so a reconnect goes
+straight to it. If the credentials cannot be had (403, 429, 503, offline),
+the guest shows the same "could not reach" message as without the relay. A
+wrong code or a broker error never touches the relay. The host is unchanged
+and stays STUN only; a relayed guest shows "Connected via relay" once
+connected. The relay carries DTLS encrypted packets: Cloudflare sees the IP
+addresses and how much passes, never the game. Credentials live only in
+memory, never in storage. No TURN URL is in the site's own files, and
+`scripts/check-turn.mjs` fails if one appears. That includes
+`vendor/peerjs/peerjs.min.js`: its default config named PeerJS's own public
+TURN servers, and they have been taken out by hand, leaving Google's STUN
+server. Do it again when updating PeerJS. Every peer passes its own list
+anyway, so the default is never used.
+
+To test the relay on purpose, `join` in `js/party.js` takes
+`{ forceRelay: true }`, which skips the direct attempt (it is not exported:
+call it from a debugger, or temporarily set `iceTransportPolicy: "relay"` in
+`config` for the relay attempt and never ship that). Then check the selected
+pair in `chrome://webrtc-internals` or `about:webrtc`: it should have a
+`relay` candidate.
 
 **Privacy:** in a party game each device learns the others' public IP
 addresses, as any peer-to-peer connection does, and PeerJS's broker sees
-peer ids and IP addresses, never the game. The privacy policy should say so.
+peer ids and IP addresses, never the game. When the relay is used,
+Cloudflare also sees the IP addresses and how much traffic passes, and a
+relayed guest's peers see a Cloudflare address instead of its own. The
+privacy policy should say so.
 
 ## Updates
 
@@ -167,6 +197,7 @@ Bump `VERSION` in `sw.js` on every change to anything in this directory.
 | `POST /api/play/record` | `client_key, play_id, seed, run_id?, log, duration_ms, at?, name?` | `play_id, score, in_order, timed`, and the standing if named |
 | `POST /api/leaderboard/submit` | `client_key, play_id, name` | `name, score, best_score, rank, total, levels, total_rank, top_level, level_rank` |
 | `POST /api/leaderboard/name` | `name` | `name`, cleaned, or a `400` saying why not |
+| `POST /api/turn` | `{}` | `iceServers, ttl`: Cloudflare TURN credentials for 4 hours |
 | `GET /api/leaderboard` | `?mode=water\|bolts&board=best\|total\|level&difficulty=easy\|medium\|hard` | `entries`, cached 30 s |
 | `POST /api/replay/create` | `replay`, and `play_id, client_key` for a recorded level | `id`, for `/r/<id>` |
 | `GET /api/replay` | `?id=<id>` | `id, kind, verified, created_at, replay`, cached a day |
@@ -178,6 +209,12 @@ browser, `409` already recorded or overlapping, `410` older than six hours,
 `422` a level real play could not have made (the reason goes to the logs, not
 the caller). There is no login and there are no rate limits.
 
+`/api/turn` answers only pages on this same site, plus any origin listed in
+`TURN_ALLOWED_ORIGINS`, and `403` to anything else. It answers `503` when
+switched off or not configured, and `502` when Cloudflare fails. It does not
+need Supabase. Its rate limit, 30 an address per minute, is a Vercel Firewall
+rule, set in the dashboard rather than in code: see the root README.
+
 ## Environment variables (Vercel)
 
 Documented in `.env.example`. `.vercelignore` keeps every env file out of
@@ -187,3 +224,7 @@ deployments, since anything in this directory would otherwise be served.
 | --- | --- |
 | `SUPABASE_URL` | The shared uwuapps project. |
 | `SUPABASE_SERVICE_KEY` | Service role key. Server side only, never sent to a browser. |
+| `CF_TURN_KEY_ID` | Cloudflare TURN key ID. Without it, party games stay STUN only. |
+| `CF_TURN_API_TOKEN` | That key's API token. Server side only, never sent to a browser. |
+| `TURN_ALLOWED_ORIGINS` | Optional. Extra origins allowed to use `/api/turn`, comma separated. |
+| `TURN_DISABLED` | Optional. Any value switches the relay off, after a redeploy. |

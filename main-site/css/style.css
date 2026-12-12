@@ -821,7 +821,7 @@ code {
   user-select: text;
 }
 /* Centred, with its white quiet zone, so a phone pointed at the middle of
-   the screen finds it (STUN-p2p-spec.md, pairing codes). */
+   the screen finds it (docs/STUN-p2p-spec.md, pairing codes). */
 .qr {
   align-self: center;
   padding: 10px;
