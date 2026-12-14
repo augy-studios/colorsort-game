@@ -196,7 +196,7 @@ export class ReplayPlayer {
 
   // Opens a replay: from a level just played (`own`), or from a link. A
   // link by id is fetched first.
-  async open(source, { own = false, playId = null, verified = null, autoplay = true } = {}) {
+  async open(source, { own = false, playId = null, verified = null, autoplay = true, hideLevel = false } = {}) {
     if (currentView() !== "replay") this.returnTo = currentView();
     this.pause();
     showView("replay");
@@ -239,13 +239,15 @@ export class ReplayPlayer {
     const kind = { solo: "", race: "Race. ", turns: "Taking turns. " }[replay.kind];
     $("rpMeta").textContent =
       `${kind}${replay.kind === "solo" ? (own ? "Your level. " : `${replay.players[0]}'s level. `) : `${replay.players.join(", ")}. `}` +
-      `${MODES[seed.mode].label}, ${DIFFICULTIES[seed.difficulty].label}, level ${seed.level}. Seed ${replay.seed}.`;
+      (hideLevel
+        ? `${MODES[seed.mode].label}, ${DIFFICULTIES[seed.difficulty].label}.`
+        : `${MODES[seed.mode].label}, ${DIFFICULTIES[seed.difficulty].label}, level ${seed.level}. Seed ${replay.seed}.`);
     $("rpTrust").textContent = own
       ? ""
       : verified === true
         ? "Checked by the server."
         : "Not checked by the server: scores are worked out from the moves in the link.";
-    $("rpSeed").hidden = own;
+    $("rpSeed").hidden = own || hideLevel;
 
     if (replay.kind === "race") {
       $("rpBoards").hidden = false;

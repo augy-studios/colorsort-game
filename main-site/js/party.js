@@ -18,7 +18,9 @@
 // snapshot. Guests send what they want to do; the host applies it if the
 // rules allow.
 //
-// Party scores never go on the leaderboard: the host deals the level.
+// Party scores never go on the leaderboard, except in online matches in the
+// race format (see "ranked online matches" below): there the server deals the
+// level and every player's own log is verified as a solo level.
 
 import {
   CODE_LENGTH,
@@ -37,13 +39,15 @@ import * as chat from "./chat.js";
 import { makeBanList, makeRateLimit, relayChat } from "./chat.js";
 import { chatEnabled, cleanChat } from "./chat-core.js";
 import { MatchSearch, formatWait } from "./matchmaking.js";
-import { clientKey as apiClientKey } from "./api.js";
+import { api, clientKey as apiClientKey } from "./api.js";
+import { enqueue } from "./queue.js";
 import {
   DIFFICULTIES,
   EXTRA,
   HINT,
   JOIN,
   LEAVE,
+  MATCH_LEVEL,
   MAX_LEVEL,
   MODES,
   MOVE,
@@ -83,6 +87,9 @@ const RELAY_KEY = "uwusort.relayCode";
 const PREFETCH_AFTER_MS = 5000;
 // The host's party, in this tab only: a reload carries on with it.
 const PARTY_KEY = "uwusort.party";
+// sessionStorage: the ranked match whose result this tab already sent.
+const SENT_KEY = "uwusort.rankedSent";
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 // An online match, in this tab only: role, code, size, players, settings and
 // when it was last seen. A reload reopens it as an ordinary party (the host
 // under the same code, the guests joining it again) for this long after.
@@ -196,10 +203,12 @@ function renderParty(snap) {
   snapNow = snap;
   if (snap.phase === "over") lastReplay = snap.replay ? cleanReplay(snap.replay) : null;
   cheer(snap);
+  if (snap.phase === "over") maybeSubmit(snap);
   chat.setPlayers(snap.players.map((p) => p.name), snap.you);
   syncChat();
   if (currentView() !== "party") return;
   const host = role === "host";
+  renderRank(snap);
   document.querySelectorAll("#party .host-only").forEach((el) => (el.hidden = !host));
   document.querySelectorAll("#party .guest-only").forEach((el) => (el.hidden = host));
   const race = snap.options.format === "race";
@@ -251,6 +260,10 @@ function renderParty(snap) {
     press("pFormat", "format", o.format);
     press("pMode", "p-mode", o.mode);
     press("pDifficulty", "difficulty", o.difficulty);
+    // An online match is ranked by difficulty only: no level to pick or see.
+    const online = snap.rank !== null;
+    $("pLevelLabel").hidden = online;
+    $("pLevelRow").hidden = online;
     $("pLevel").value = String(o.level);
     $("pLevel").disabled = !host;
     $("pLevelDown").disabled = !host || o.level <= 1;
@@ -258,9 +271,9 @@ function renderParty(snap) {
     const shape = levelShape(o.mode, o.difficulty, o.level);
     const m = MODES[o.mode];
     $("lobbySummary").textContent =
-      `${race ? "Race" : "Take turns"}: ${m.label}, ${DIFFICULTIES[o.difficulty].label}, level ${o.level}, ` +
+      `${race ? "Race" : "Take turns"}: ${m.label}, ${DIFFICULTIES[o.difficulty].label}, ${online ? "" : `level ${o.level}, `}` +
       `${shape.colours} colours in ${shape.colours + shape.empties} ${m.columns}.`;
-    $("partyStartBtn").disabled = snap.players.length < 2;
+    $("partyStartBtn").disabled = snap.players.length < 2 || Boolean(H?.starting);
     $("partyStartNote").textContent = snap.players.length < 2 ? "Waiting for at least one more player." : "";
     return;
   }
@@ -317,6 +330,7 @@ function renderParty(snap) {
     .join("");
   $("partyOverTitle").textContent = results.length ? `${results[0].name} wins` : "Game over";
   $("partySeed").textContent = snap.replay?.seed ?? "";
+  $("partySeedNote").hidden = snap.rank !== null; // the seed spells out the level
 }
 
 // Confetti once per game, when this player solves it in a race or the shared
@@ -340,6 +354,135 @@ function cheer(snap) {
   if (!solved) return;
   cheered = snap.game;
   if (currentView() === "party") celebrate();
+}
+
+/* ---- ranked online matches ---- */
+
+// Each player's own result goes on the leaderboard. The match is played on
+// the host's device, but every device records its own solo level: the host
+// opened a run on the server and each guest has a run of its own on the same
+// seed (POST /api/run/start). At the end the host's replay holds every log;
+// a device sends its own, with its run, through the usual queue, and the
+// server checks it as it checks any solo level.
+let myRun = null; // a guest's run: { raceId, runId, state: "joining"|"ready"|"failed", message }
+let rankNote = null; // { raceId, text }: what happened to this device's result
+let pendingPlay = null;
+
+function submittedRace() {
+  try {
+    return sessionStorage.getItem(SENT_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function markSubmitted(raceId) {
+  try {
+    sessionStorage.setItem(SENT_KEY, raceId);
+  } catch {
+    // A reload may try again; the server takes a level once.
+  }
+}
+
+// A guest asks for its own run in the host's match, once per match, as the
+// game starts, and again after a reload (the server gives the same one back).
+async function ensureRun(raceId) {
+  if (myRun?.raceId === raceId) return;
+  const run = { raceId, runId: null, state: "joining", message: "" };
+  myRun = run;
+  for (let tries = 0; tries < 3 && myRun === run; tries++) {
+    try {
+      const r = await api.startRun({ race_id: raceId });
+      if (myRun !== run) return;
+      if (UUID.test(r?.run_id ?? "")) {
+        run.runId = r.run_id;
+        run.state = "ready";
+        return;
+      }
+    } catch (err) {
+      // The server saying no is final; a slow or absent one is tried again.
+      if (err?.status >= 400 && err?.status < 500 && err.status !== 429) {
+        run.state = "failed";
+        run.message = err.message || "";
+        return;
+      }
+    }
+    await new Promise((r) => setTimeout(r, 1500));
+  }
+  if (myRun === run && run.state !== "ready") run.state = "failed";
+}
+
+function rankLine(snap) {
+  if (!snap.rank) return "";
+  if (rankNote && rankNote.raceId === snap.raceId && snap.phase === "over") return rankNote.text;
+  if (snap.rank === "unranked") {
+    if (snap.options.format === "turns") return "Unranked: taking turns is not scored.";
+    return snap.phase === "lobby" ? "" : "Unranked: the ranked match could not be opened.";
+  }
+  if (snap.phase === "lobby") return "Ranked: each player's own result goes on the leaderboard.";
+  if (role === "guest" && myRun?.raceId === snap.raceId && myRun.state === "failed") {
+    return "Unranked for you: your ranked run could not be opened.";
+  }
+  return "Ranked: your result goes on the leaderboard when you solve it.";
+}
+
+function renderRank(snap) {
+  const text = rankLine(snap);
+  document.querySelectorAll("#party .party-rank").forEach((el) => {
+    el.hidden = !text;
+    el.textContent = text;
+  });
+}
+
+// At the end, sends this device's own finished level, once.
+function maybeSubmit(snap) {
+  if (snap.rank !== "ranked" || !snap.raceId || !lastReplay) return;
+  if (submittedRace() === snap.raceId) return;
+  if (role === "guest" && myRun?.raceId === snap.raceId && myRun.state === "joining") return; // not yet
+  const runId = role === "host" ? H?.ranked?.runId : myRun?.raceId === snap.raceId ? myRun.runId : null;
+  const mine = (snap.results ?? []).find((r) => r.index === snap.you);
+  const log = lastReplay.logs[snap.you];
+  markSubmitted(snap.raceId);
+  if (!runId || mine?.finished == null || !log || lastReplay.kind !== "race") {
+    rankNote = {
+      raceId: snap.raceId,
+      text: mine?.finished == null ? "Not recorded: you did not solve the level." : "Not recorded: this device's ranked run could not be opened.",
+    };
+    renderRank(snap);
+    return;
+  }
+  const s = getSettings();
+  const playId = crypto.randomUUID();
+  rankNote = { raceId: snap.raceId, text: "Sending your result." };
+  pendingPlay = { playId, raceId: snap.raceId };
+  enqueue({
+    play_id: playId,
+    seed: lastReplay.seed,
+    run_id: runId,
+    log,
+    duration_ms: mine.finished,
+    at: lastReplay.at,
+    name: s.auto_submit && s.name ? s.name : null,
+  });
+  renderRank(snap);
+}
+
+function onRecorded(detail) {
+  if (!pendingPlay || detail.playId !== pendingPlay.playId) return;
+  const r = detail.result ?? {};
+  rankNote = {
+    raceId: pendingPlay.raceId,
+    text: r.name
+      ? `Recorded on the leaderboard as ${r.name}: ${r.score} points.`
+      : `Recorded: ${r.score} points. Save a name in Settings to be listed on the boards next time.`,
+  };
+  if (snapNow) renderRank(snapNow);
+}
+
+function onRefused(detail) {
+  if (!pendingPlay || detail.playId !== pendingPlay.playId || detail.nameOnly) return;
+  rankNote = { raceId: pendingPlay.raceId, text: `Not recorded: ${detail.message || detail.code}` };
+  if (snapNow) renderRank(snapNow);
 }
 
 /* ---- picking and moving, on this device ---- */
@@ -431,9 +574,9 @@ const gameTime = () => Date.now() - H.game.startEpoch;
 const stateOf = (p) => (isRace() ? H.game.states[p] : H.game.states[0]);
 const logOf = (p) => (isRace() ? H.game.logs[p] : H.game.logs[0]);
 
-function newGame() {
+function newGame(dealt = null) {
   const o = H.options;
-  const seed = newSeed(o.mode, o.difficulty, o.level);
+  const seed = dealt ?? newSeed(o.mode, o.difficulty, o.level);
   const names = H.seats.map((s) => s.name);
   const race = o.format === "race";
   const states = race
@@ -497,6 +640,7 @@ function saveParty() {
     replay: H.replay,
     online: H.online === true,
     size: H.size ?? null,
+    ranked: H.ranked ?? null,
     banned: H.banned.cids(),
   };
   // Seen now: an online match stays reopenable while it is in use.
@@ -526,6 +670,7 @@ function loadParty() {
     const party = freshParty();
     party.code = data.code;
     party.online = data.online === true;
+    party.ranked = UUID.test(data.ranked?.raceId ?? "") && UUID.test(data.ranked?.runId ?? "") ? { raceId: data.ranked.raceId, runId: data.ranked.runId } : null;
     party.size = Number.isInteger(data.size) ? Math.min(MAX_PLAYERS, Math.max(2, data.size)) : null;
     for (const cid of Array.isArray(data.banned) ? data.banned.slice(0, 16) : []) party.banned.ban(null, String(cid).slice(0, 32));
     party.seats = data.seats.slice(0, MAX_PLAYERS).map((s, i) => ({ cid: String(s.cid), name: cleanText(s.name, 20) || `Player ${i + 1}`, peer: null, connected: i === 0, heard: 0 }));
@@ -614,6 +759,9 @@ function snapshot(you) {
     caption: H.caption,
     results: H.phase === "over" ? results() : null,
     replay: H.phase === "over" ? H.replay : null,
+    // Online matches only: whether each player's own result is recorded.
+    rank: !H.online ? null : H.phase === "lobby" ? (isRace() ? "ranked" : "unranked") : H.ranked ? "ranked" : "unranked",
+    raceId: H.online && H.phase !== "lobby" && H.ranked ? H.ranked.raceId : null,
   };
 }
 
@@ -854,6 +1002,7 @@ async function startHosting(onlineCode) {
     H = freshParty();
     H.code = onlineCode;
     H.online = true;
+    H.options.level = MATCH_LEVEL;
     H.size = match?.size ?? null;
   }
   H ??= loadParty() ?? freshParty();
@@ -926,11 +1075,33 @@ function showCode(code) {
   $("partyQr").innerHTML = qrToSvg(link);
 }
 
-function hostStartGame() {
-  if (!H || H.phase === "game" || H.seats.length < 2) return;
+async function hostStartGame() {
+  if (!H || H.phase === "game" || H.seats.length < 2 || H.starting) return;
   clearTimeout(autoStartTimer);
   autoStartTimer = null;
-  H.game = newGame();
+  // An online match in the race format is ranked: the server deals the level
+  // and opens a run for the host, and each guest gets its own run on it. If
+  // that cannot be done (offline, migration 004 not applied) the match is
+  // played unranked on a level dealt here.
+  let dealt = null;
+  let ranked = null;
+  const mine = H;
+  if (H.online && isRace()) {
+    mine.starting = true;
+    try {
+      const o = H.options;
+      const r = await api.startRun({ mode: o.mode, difficulty: o.difficulty, race: true });
+      dealt = parseSeed(r.seed);
+      if (dealt && UUID.test(r.race_id ?? "") && UUID.test(r.run_id ?? "")) ranked = { raceId: r.race_id, runId: r.run_id };
+      else dealt = null;
+    } catch {
+      dealt = null;
+    }
+    mine.starting = false;
+    if (H !== mine || H.phase === "game" || H.seats.length < 2) return; // left, or changed, meanwhile
+  }
+  H.ranked = ranked;
+  H.game = newGame(dealt);
   H.count += 1;
   H.phase = "game";
   H.caption = isRace() ? "Go." : `${H.seats[0].name} goes first.`;
@@ -945,7 +1116,8 @@ function hostAgain() {
   H.seats = H.seats.filter((s, i) => i === 0 || s.connected);
   H.phase = "lobby";
   H.game = null;
-  if (isRace()) H.options.level = Math.min(MAX_LEVEL, H.options.level + 1);
+  H.ranked = null;
+  if (isRace() && !H.online) H.options.level = Math.min(MAX_LEVEL, H.options.level + 1);
   saveParty();
   broadcast();
 }
@@ -1019,6 +1191,8 @@ function cleanSnapshot(m) {
     colours: int(m.colours, 0, 16),
     current: int(m.current, -1, players.length - 1, -1),
     caption: cleanText(m.caption, 160),
+    rank: m.rank === "ranked" || m.rank === "unranked" ? m.rank : null,
+    raceId: typeof m.raceId === "string" && UUID.test(m.raceId) ? m.raceId : null,
     board: null,
     results: null,
     replay: null,
@@ -1156,6 +1330,7 @@ async function attempt(next) {
     if (message.type === "state") {
       const snap = cleanSnapshot(message);
       if (snap) {
+        if (snap.rank === "ranked" && snap.raceId && snap.phase !== "lobby") ensureRun(snap.raceId);
         renderParty(snap);
         // Seen now: the match stays reopenable while it is in use.
         if (match && Date.now() - lastSeen > 10000) {
@@ -1278,6 +1453,7 @@ function sendChat(text) {
 }
 
 function guestLeave() {
+  myRun = null;
   attemptId++;
   clearTimeout(prefetchTimer);
   prefetch = null;
@@ -1319,7 +1495,6 @@ function hostSettings() {
     format: o.format === "race" ? "Race" : "Take turns",
     mode: MODES[o.mode].label,
     difficulty: DIFFICULTIES[o.difficulty].label,
-    level: o.level,
   };
 }
 
@@ -1328,7 +1503,6 @@ function renderFound(el, show) {
   if (el.hidden) return;
   const s = match.settings ?? {};
   const opts = ["format", "mode", "difficulty"].map((k) => s[k]).filter((v) => typeof v === "string");
-  if (Number.isFinite(s.level)) opts.push(`level ${s.level}`);
   el.innerHTML =
     `<p class="field-label">Online match</p>` +
     `<p class="field-note">Match found. ${opts.length ? escapeHtml(opts.join(", ")) + "." : ""}</p>` +
@@ -1413,6 +1587,7 @@ function resumeGuest(d) {
 
 // Leaves whatever an online match had started and offers another search.
 function matchReset() {
+  myRun = null;
   stopHosting();
   H = null;
   const old = guest;
@@ -1526,6 +1701,8 @@ export function initParty({ board: b, replayer: r }) {
   board = b;
   replayer = r;
   chat.initChat({ send: sendChat });
+  document.addEventListener("uwusort:recorded", (e) => onRecorded(e.detail));
+  document.addEventListener("uwusort:refused", (e) => onRefused(e.detail));
   document.addEventListener("uwusort:view", syncChat);
   for (const id of ["lobbyPlayers", "partyPlayers"]) {
     $(id).addEventListener("click", (e) => {
@@ -1589,7 +1766,7 @@ export function initParty({ board: b, replayer: r }) {
   option("pMode", "p-mode", "mode", cleanMode);
   option("pDifficulty", "difficulty", "difficulty", cleanDifficulty);
   const setLevel = (level) => {
-    if (role !== "host" || H?.phase !== "lobby") return;
+    if (role !== "host" || H?.phase !== "lobby" || H.online) return;
     H.options.level = cleanLevel(level);
     saveParty();
     broadcast();
@@ -1605,7 +1782,7 @@ export function initParty({ board: b, replayer: r }) {
   $("pExtra").addEventListener("click", () => act({ act: "extra" }));
   $("partyEndBtn").addEventListener("click", hostEnd);
   $("partyAgainBtn").addEventListener("click", hostAgain);
-  $("partyReplayBtn").addEventListener("click", () => lastReplay && replayer.open(lastReplay, { verified: false }));
+  $("partyReplayBtn").addEventListener("click", () => lastReplay && replayer.open(lastReplay, { verified: false, hideLevel: snapNow?.rank != null }));
   $("partyShareBtn").addEventListener("click", () => lastReplay && shareReplay(lastReplay, null, $("partyShareLabel")));
   $("partyBackBtn").addEventListener("click", () => document.dispatchEvent(new CustomEvent("uwusort:home")));
 

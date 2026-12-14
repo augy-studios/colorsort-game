@@ -15,6 +15,7 @@ const RECORD_REFUSALS = {
   mismatch: [409, "That level's seed is not the one the server dealt."],
   too_long: [422, "That level's moves do not add up, so it was not recorded."],
   level_done: [409, "This browser has already finished that level."],
+  race_done: [409, "This browser has already sent its result for that match."],
   implausible: [422, "That level's moves do not add up, so it was not recorded."],
 };
 

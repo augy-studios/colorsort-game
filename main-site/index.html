@@ -289,7 +289,7 @@
 
                 <div id="partyChoose">
                     <h3 class="panel-title">Play with others</h3>
-                    <p class="field-note">Two to four players, each on their own device. Joining works best on the same wifi, or with one device sharing a hotspot for the others. Party games are not scored.</p>
+                    <p class="field-note">Two to four players, each on their own device. Joining works best on the same wifi, or with one device sharing a hotspot for the others. Party games are not scored, except online matches, where each player's own result goes on the Online match leaderboard, by difficulty.</p>
                     <div id="matchIdle" class="match-box">
                         <p class="field-label">Find a match online</p>
                         <p class="field-note">Play strangers who are searching too. Players of a similar level are matched first.</p>
@@ -354,13 +354,14 @@
                         <button class="mode-btn" type="button" data-difficulty="medium" aria-pressed="false">Medium</button>
                         <button class="mode-btn" type="button" data-difficulty="hard" aria-pressed="false">Hard</button>
                     </div>
-                    <p class="field-label"><label for="pLevel">Level</label></p>
-                    <div class="stepper">
+                    <p id="pLevelLabel" class="field-label"><label for="pLevel">Level</label></p>
+                    <div id="pLevelRow" class="stepper">
                         <button id="pLevelDown" class="icon-btn" type="button" aria-label="Level down"><span data-icon="stepBack"></span></button>
                         <input id="pLevel" class="field level-input" type="number" min="1" max="99999" step="1" inputmode="numeric" value="1">
                         <button id="pLevelUp" class="icon-btn" type="button" aria-label="Level up"><span data-icon="stepForward"></span></button>
                     </div>
                     <p id="lobbySummary" class="field-note"></p>
+                    <p class="field-note party-rank" hidden></p>
 
                     <div class="panel-actions">
                         <button id="partyStartBtn" class="btn btn-primary pill host-only" type="button"><span data-icon="play"></span>Start the game</button>
@@ -372,6 +373,7 @@
                 <div id="partyGame" hidden>
                     <p id="partyTurn" class="party-turn" aria-live="polite"></p>
                     <p id="partyCaption" class="caption"></p>
+                    <p class="field-note party-rank" hidden></p>
                     <div id="partyStage" class="stage"></div>
                     <div class="tools">
                         <button id="pUndo" class="btn btn-quiet pill" type="button"><span data-icon="undo"></span>Undo</button>
@@ -388,7 +390,8 @@
                 <div id="partyOver" hidden>
                     <h3 id="partyOverTitle" class="panel-title"></h3>
                     <ol id="partyStandings" class="standings"></ol>
-                    <p class="field-note">Seed <code id="partySeed"></code></p>
+                    <p class="field-note party-rank" hidden></p>
+                    <p id="partySeedNote" class="field-note">Seed <code id="partySeed"></code></p>
                     <div class="panel-actions">
                         <button id="partyReplayBtn" class="btn btn-primary pill" type="button"><span data-icon="replay"></span>Watch replay</button>
                         <button id="partyShareBtn" class="btn btn-quiet pill" type="button"><span data-icon="share"></span><span id="partyShareLabel">Share replay</span></button>
@@ -482,10 +485,11 @@
                 <button class="mode-btn" type="button" role="tab" data-lb-mode="water" aria-selected="true" aria-controls="boardBody"><span data-icon="water"></span>Water</button>
                 <button class="mode-btn" type="button" role="tab" data-lb-mode="bolts" aria-selected="false" aria-controls="boardBody"><span data-icon="nut"></span>Bolts</button>
             </div>
-            <div class="mode-toggle thirds" id="boardTabs" role="tablist" aria-label="Board">
+            <div class="mode-toggle" id="boardTabs" role="tablist" aria-label="Board">
                 <button class="mode-btn" type="button" role="tab" data-board="best" aria-selected="true" aria-controls="boardBody">Best score</button>
                 <button class="mode-btn" type="button" role="tab" data-board="total" aria-selected="false" aria-controls="boardBody">Total points</button>
                 <button class="mode-btn" type="button" role="tab" data-board="level" aria-selected="false" aria-controls="boardBody">Top level</button>
+                <button class="mode-btn" type="button" role="tab" data-board="match" aria-selected="false" aria-controls="boardBody">Online match</button>
             </div>
             <div class="mode-toggle thirds" id="boardDifficulty" role="tablist" aria-label="Difficulty" hidden>
                 <button class="mode-btn" type="button" role="tab" data-lb-difficulty="easy" aria-selected="true" aria-controls="boardBody">Easy</button>

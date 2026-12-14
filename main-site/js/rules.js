@@ -28,6 +28,10 @@ export const DIFFICULTIES = {
 };
 
 export const MAX_LEVEL = 99999;
+// Online matches are ranked by difficulty only. Every match is dealt on this
+// level's shape (colours, hidden units), so the number never reaches the
+// players and never touches anyone's solo chain.
+export const MATCH_LEVEL = 10;
 export const EMPTIES = 2;
 
 // Each difficulty starts at `from` colours and adds one every `every`

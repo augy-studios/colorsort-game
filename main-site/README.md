@@ -195,7 +195,41 @@ matches. The longest waiting player hosts, under the code they searched with,
 and their options apply; the others see them on the "Match found" screen. The
 host starts the game when the match is full, or after 30 seconds if at least
 two are in; with nobody after 30 seconds the search can be run again.
-Online matches are party games, so they are not scored.
+Manual parties are not scored; online matches are ranked, below.
+
+Online matches in the race format are ranked: each player's own result goes
+on the **Online match** leaderboard, by difficulty only. A match has no level
+number: the host picks a mode and a difficulty, the server deals the board on
+one fixed shape (`MATCH_LEVEL` in `js/rules.js`), and the level is not shown
+anywhere in the match (the seed, which spells it out, is hidden too). The
+match is still played on the host's device, but when the host starts it, the
+host's browser asks `POST /api/run/start` with `race: true`; the server deals
+the seed (so the host does not make it up) and opens a run with a `race_id`.
+Each guest then asks the same call with that `race_id` and gets a run of its
+own, under its own browser key, on the same seed. The seed is not returned to a
+guest, so it cannot read hidden units out of it; it learns the seed when the
+match ends, and the server checks it. Four players at most, ten minutes to
+join, and a guest that loses the last seat in a tie gives it back
+(`api/_lib/race.js`). At the end each device sends its own log (the host's
+replay holds all of them) and run through the usual queue
+(`/api/play/record`), where the server replays it with `js/rules.js` as it does
+for a solo level and works the score out itself. A player who did not solve the
+board is not recorded. Taking turns, and a match whose ranked run could not be
+opened (offline, or migrations 004 and 005 not run yet), is played Unranked and
+labelled so on screen. Manual host and join parties are unchanged and never
+scored.
+
+A match play is kept apart from solo play. It carries the match's `race_id`,
+is never "in order", and does not use up or advance anyone's solo levels (a
+browser can send one result per match, and any number of matches). It is
+ranked on its own board per mode and difficulty (`uwusort_leaderboard_match`)
+rather than mixed into Best score, Total points or Top level, which now count
+solo plays only: a solo score depends on the level number, and a match can be
+played again and again on the same shape, so mixing would make Best score
+incomparable and let repeats inflate Total points. Migrations
+`004_uwusort_match_ranked.sql` (`race_id` on runs) and
+`005_uwusort_match_plays.sql` (plays, boards, `uwusort_record` and
+`uwusort_name`) go together.
 
 A reload does not end an online match. The tab remembers it for 15 minutes
 after it was last in use (`uwusort.onlineMatch` in sessionStorage): the host

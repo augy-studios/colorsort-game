@@ -3,6 +3,7 @@
 //   Best score    each name's single best level
 //   Total points  every level added under a name, added up
 //   Top level     each name's highest level finished in order, per difficulty
+//   Online match  each name's best online match, per difficulty (apart from the above)
 
 import { api } from "./api.js";
 import { DIFFICULTIES, MODES } from "./rules.js";
@@ -19,6 +20,11 @@ const BOARDS = {
     head: ["#", "Name", "Total", "Levels"],
     row: (e) => [e.rank, e.name, e.total, e.levels],
     about: "Every level added under a name, scores added up.",
+  },
+  match: {
+    head: ["#", "Name", "Score"],
+    row: (e) => [e.rank, e.name, e.score],
+    about: "Each name's best online match, on this difficulty. Matches are ranked apart from solo levels, by difficulty only.",
   },
   level: {
     head: ["#", "Name", "Level"],
@@ -44,7 +50,7 @@ function sync() {
   press("#boardModes [data-lb-mode]", "lbMode", mode);
   press("#boardTabs [data-board]", "board", board);
   press("#boardDifficulty [data-lb-difficulty]", "lbDifficulty", difficulty);
-  document.getElementById("boardDifficulty").hidden = board !== "level";
+  document.getElementById("boardDifficulty").hidden = board !== "level" && board !== "match";
 }
 
 async function load() {
@@ -53,7 +59,7 @@ async function load() {
   const ticket = ++loading;
   const spec = BOARDS[board];
   body.setAttribute("aria-busy", "true");
-  note.textContent = `${MODES[mode].label}${board === "level" ? `, ${DIFFICULTIES[difficulty].label}` : ""}. ${spec.about}`;
+  note.textContent = `${MODES[mode].label}${board === "level" || board === "match" ? `, ${DIFFICULTIES[difficulty].label}` : ""}. ${spec.about}`;
   body.innerHTML = `<p class="board-empty">Loading.</p>`;
 
   try {

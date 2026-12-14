@@ -2,6 +2,8 @@
 //   best  (default) -> { mode, board, entries: [{ rank, name, score }] }
 //   total           -> { mode, board, entries: [{ rank, name, total, levels }] }
 //   level           -> { mode, board, difficulty, entries: [{ rank, name, level }] }
+//   match           -> { mode, board, difficulty, entries: [{ rank, name, score }] }
+//                      online matches, ranked apart from solo levels, per difficulty
 // Public, no login, one row per name, cached briefly at the edge. Water and
 // Bolts have their own boards; Top level has one per difficulty.
 
@@ -22,6 +24,11 @@ const BOARDS = {
     // bigint sums arrive as numbers well within range for this game.
     row: (r) => ({ name: r.name, total: Number(r.total), levels: r.levels }),
   },
+  match: {
+    query: (mode, difficulty) =>
+      `uwusort_leaderboard_match?select=name,score&mode=eq.${mode}&difficulty=eq.${difficulty}&order=score.desc,named_at.asc&limit=${LIMIT}`,
+    row: (r) => ({ name: r.name, score: r.score }),
+  },
   level: {
     query: (mode, difficulty) =>
       `uwusort_leaderboard_level?select=name,level&mode=eq.${mode}&difficulty=eq.${difficulty}&order=level.desc,named_at.asc&limit=${LIMIT}`,
@@ -34,7 +41,7 @@ export default endpoint("GET", async ({ req, res }) => {
   const mode = req.query?.mode ?? "water";
   const difficulty = req.query?.difficulty ?? "easy";
   const spec = BOARDS[board];
-  if (!spec) throw new HttpError(400, "bad_board", "board is best, total or level.");
+  if (!spec) throw new HttpError(400, "bad_board", "board is best, total, level or match.");
   if (!MODES[mode]) throw new HttpError(400, "bad_mode", "mode is water or bolts.");
   if (!DIFFICULTIES[difficulty]) throw new HttpError(400, "bad_difficulty", "difficulty is easy, medium or hard.");
 
@@ -43,7 +50,7 @@ export default endpoint("GET", async ({ req, res }) => {
   return {
     mode,
     board,
-    difficulty: board === "level" ? difficulty : undefined,
+    difficulty: board === "level" || board === "match" ? difficulty : undefined,
     entries: (rows ?? []).map((r, i) => ({ rank: i + 1, ...spec.row(r) })),
   };
 });
