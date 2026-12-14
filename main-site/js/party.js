@@ -33,6 +33,9 @@ import {
   normaliseCode,
 } from "./p2p.js";
 import { qrToSvg } from "./qr.js";
+import * as chat from "./chat.js";
+import { makeBanList, makeRateLimit, relayChat } from "./chat.js";
+import { chatEnabled, cleanChat } from "./chat-core.js";
 import { MatchSearch, formatWait } from "./matchmaking.js";
 import { clientKey as apiClientKey } from "./api.js";
 import {
@@ -88,6 +91,15 @@ const ACTS = { move: MOVE, undo: UNDO, hint: HINT, extra: EXTRA, restart: RESTAR
 
 const $ = (id) => document.getElementById(id);
 
+// innerHTML only when it changed: the host redraws 20 times a second, and a
+// button replaced between a press and its release would never be clicked.
+const shown = new WeakMap();
+function setHtml(el, html) {
+  if (shown.get(el) === html) return;
+  shown.set(el, html);
+  el.innerHTML = html;
+}
+
 let board = null;
 let replayer = null;
 let role = null; // "host", "guest" or null
@@ -124,6 +136,7 @@ function renderStatus(detail) {
   $("partyStatus").classList.toggle("error", detail.status === "error" || detail.status === "unreachable");
   const failed = detail.status === "error" || detail.status === "unreachable";
   $("matchAgainBtn").hidden = !(match && failed);
+  syncChat();
   if (detail.status === "connected" || detail.status === "waiting") wakeLock(true);
   if (detail.status === "idle") wakeLock(false);
 }
@@ -178,6 +191,8 @@ function renderParty(snap) {
   snapNow = snap;
   if (snap.phase === "over") lastReplay = snap.replay ? cleanReplay(snap.replay) : null;
   cheer(snap);
+  chat.setPlayers(snap.players.map((p) => p.name), snap.you);
+  syncChat();
   if (currentView() !== "party") return;
   const host = role === "host";
   document.querySelectorAll("#party .host-only").forEach((el) => (el.hidden = !host));
@@ -199,15 +214,16 @@ function renderParty(snap) {
               ? `solved in ${formatTime(p.finished)} · ${p.score}`
               : `${p.done}/${snap.colours} done · ${p.score}`
             : `${p.score} · ${p.moves} moves`;
+      const kick = host && i > 0 ? `<button class="kick-btn" type="button" data-kick="${i}" aria-label="Remove ${escapeHtml(p.name)}">Remove</button>` : "";
       return `<li class="${turn ? "turn" : ""}${p.connected ? "" : " away"}"><span class="pl-name">${escapeHtml(p.name)}${
         bits.length ? ` <small>(${bits.join(", ")})</small>` : ""
-      }</span><span class="pl-score">${stat}</span></li>`;
+      }</span><span class="pl-score">${stat}</span>${kick}</li>`;
     })
     .join("");
 
   if (snap.phase === "lobby") {
     showPanel("partyLobby");
-    $("lobbyPlayers").innerHTML = players;
+    setHtml($("lobbyPlayers"), players);
     $("lobbyCount").textContent = `${snap.players.length} of ${match ? match.size : MAX_PLAYERS} players`;
     renderFound($("lobbyMatch"), Boolean(match));
     $("newCodeBtn").hidden = Boolean(match);
@@ -258,7 +274,7 @@ function renderParty(snap) {
       drawn.pulse = snap.board.pulse.seq;
       board.pulse([snap.board.pulse.col], snap.board.pulse.kind);
     }
-    $("partyPlayers").innerHTML = players;
+    setHtml($("partyPlayers"), players);
     const mine = snap.board.interactive;
     $("partyTurn").textContent = race
       ? snap.players[snap.you]?.finished !== null
@@ -390,6 +406,7 @@ function freshParty() {
     caption: "",
     replay: null,
     seq: 0,
+    banned: makeBanList(),
   };
 }
 
@@ -433,6 +450,7 @@ function saveParty() {
     game: g && { seed: g.seed.text, logs: g.logs, startEpoch: g.startEpoch, at: g.at },
     replay: H.replay,
     online: H.online === true,
+    banned: H.banned.cids(),
   };
   try {
     sessionStorage.setItem(PARTY_KEY, JSON.stringify(data));
@@ -457,6 +475,7 @@ function loadParty() {
     const party = freshParty();
     party.code = data.code;
     party.online = data.online === true;
+    for (const cid of Array.isArray(data.banned) ? data.banned.slice(0, 16) : []) party.banned.ban(null, String(cid).slice(0, 32));
     party.seats = data.seats.slice(0, MAX_PLAYERS).map((s, i) => ({ cid: String(s.cid), name: cleanText(s.name, 20) || `Player ${i + 1}`, peer: null, connected: i === 0, heard: 0 }));
     party.options = cleanOptions(data.options);
     party.count = Number(data.count) || 0;
@@ -663,6 +682,12 @@ function seatOf(peer) {
 function guestJoined(peer, metadata) {
   const cid = typeof metadata?.cid === "string" ? metadata.cid.slice(0, 32) : "";
   const name = cleanText(metadata?.name, 20);
+  if (H.banned.has(peer, cid)) {
+    hostConn.send({ type: "kicked" }, peer);
+    const link = hostConn.links.get(peer);
+    setTimeout(() => link && hostConn.drop(link), 300);
+    return;
+  }
   let i = cid ? H.seats.findIndex((s, j) => j > 0 && s.cid === cid) : -1;
   if (i > 0) {
     H.seats[i].peer = peer;
@@ -680,6 +705,52 @@ function guestJoined(peer, metadata) {
   saveParty();
   broadcast();
   if (autoStartTimer && H.phase === "lobby" && H.seats.length >= (match?.size ?? MAX_PLAYERS)) hostStartGame();
+}
+
+/* ---- chat and removing players, on the host ---- */
+
+const limiter = makeRateLimit();
+
+// A message from seat i (0 is the host's own), cleaned and relayed to all.
+function hostChat(i, raw) {
+  const seat = H?.seats[i];
+  if (!seat) return;
+  const peer = seat.peer;
+  relayChat({
+    limiter,
+    id: i === 0 ? "host" : peer,
+    from: i,
+    name: seat.name,
+    raw,
+    broadcast: (m) => hostConn?.send(m),
+    slow: () => (i === 0 ? chat.system("Slow down a little.") : hostConn?.send({ type: "chatSlow" }, peer)),
+    show: (m) => chat.receive(m),
+  });
+}
+
+// The host removes a guest: told, dropped, the seat freed, and the same peer
+// and client key refused until the party ends.
+function hostKick(i) {
+  const seat = H?.seats[i];
+  if (role !== "host" || !seat || i < 1) return;
+  if (!confirm(`Remove ${seat.name}?`)) return;
+  // The list may have changed while the question was open.
+  if (H.seats.indexOf(seat) < 1) return;
+  const peer = seat.peer;
+  H.banned.ban(peer, seat.cid);
+  if (peer) {
+    hostConn?.send({ type: "kicked" }, peer);
+    const link = hostConn?.links.get(peer);
+    setTimeout(() => link && hostConn.drop(link), 300);
+    limiter.forget(peer);
+    guestGone(peer);
+  } else {
+    // Away already: only its seat to free.
+    H.seats.splice(H.seats.indexOf(seat), 1);
+    saveParty();
+    broadcast();
+  }
+  chat.system(`${seat.name} was removed`);
 }
 
 function guestGone(peer) {
@@ -709,6 +780,9 @@ function hostMessage({ message, from }) {
       break;
     case "act":
       if (i > 0 && typeof message.act === "string") hostAct(i, { act: message.act, a: message.a, b: message.b });
+      break;
+    case "chat":
+      if (i > 0) hostChat(i, message.text);
       break;
     case "bye":
       guestGone(from);
@@ -842,6 +916,7 @@ function hostLeave() {
   H = null;
   role = null;
   match = null;
+  chat.reset();
   try {
     sessionStorage.removeItem(PARTY_KEY);
   } catch {
@@ -1022,6 +1097,9 @@ async function attempt(next) {
       if (snap) renderParty(snap);
     } else if (message.type === "full") renderStatus({ status: "error", message: "This party is full: four players at most." });
     else if (message.type === "started") renderStatus({ status: "error", message: "That game has already started. Join when it is back in the lobby." });
+    else if (message.type === "chat") chat.receive(message);
+    else if (message.type === "chatSlow") chat.system("Slow down a little.");
+    else if (message.type === "kicked") onKicked();
     else if (message.type === "reload") renderStatus({ status: "error", message: "The host is on a newer version. Reload this page to join." });
   });
 
@@ -1101,6 +1179,25 @@ function onGuestStatus(mine, detail) {
   }
 }
 
+// The host removed this device: back to the start, and nothing to rejoin.
+function onKicked() {
+  guestLeave();
+  renderStatus({ status: "error", message: "The host removed you from the game." });
+}
+
+// Whether chat belongs on screen: in a party that is up, on its view.
+function syncChat() {
+  const up = role === "host" ? Boolean(hostConn) : role === "guest" && guest?.status === "connected";
+  chat.setActive(up && currentView() === "party");
+}
+
+// What this device types: the host relays its own message like any other.
+function sendChat(text) {
+  if (!chatEnabled() || !cleanChat(text)) return;
+  if (role === "host") hostChat(0, text);
+  else guest?.send({ type: "chat", text });
+}
+
 function guestLeave() {
   attemptId++;
   clearTimeout(prefetchTimer);
@@ -1110,6 +1207,7 @@ function guestLeave() {
   role = null;
   match = null;
   joinRetry = null;
+  chat.reset();
   clearInterval(staleTimer);
   store.remove(LAST_CODE_KEY);
   session.remove();
@@ -1226,6 +1324,7 @@ function matchReset() {
   attemptId++;
   role = null;
   joinRetry = null;
+  chat.reset();
   try {
     sessionStorage.removeItem(PARTY_KEY);
   } catch {
@@ -1305,6 +1404,14 @@ export function resumeParty() {
 export function initParty({ board: b, replayer: r }) {
   board = b;
   replayer = r;
+  chat.initChat({ send: sendChat });
+  document.addEventListener("uwusort:view", syncChat);
+  for (const id of ["lobbyPlayers", "partyPlayers"]) {
+    $(id).addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-kick]");
+      if (btn) hostKick(Number(btn.dataset.kick));
+    });
+  }
   const remembered = store.get(LAST_CODE_KEY) ?? "";
   if (remembered) $("joinCode").value = remembered;
 

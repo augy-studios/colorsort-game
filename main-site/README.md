@@ -209,6 +209,23 @@ Without 003, matchmaking still works, unrated.
 By hand in Vercel: a Firewall rule for `/api/match`, keyed by IP, 120
 requests per 60 seconds, action Deny. A search polls about 30 times a minute.
 
+## Live chat
+
+Party games and online matches have a chat: a speech bubble button opens a
+panel with the last 50 messages, quick reactions and a text box (140
+characters). It is peer to peer only: a guest sends its text to the host over
+the game's own connection and the host relays it to everyone. Nothing is sent
+to or stored on a server, and it is gone when the party ends. Every message
+goes through the GFTV word filter (`js/chat-core.js`, one file shared by every
+uwugames app, byte for byte), and the host allows each player 3 messages in 5
+seconds. Names come from the host's player list. Each player can mute another
+on their own device, and chat can be turned off for the whole device in
+Settings (or from the panel): nothing is sent and incoming chat is dropped,
+though a host with chat off still relays for the others. The host can remove a
+player (Remove, next to their name): they are told, their seat is freed, and
+their connection and client key are refused for the rest of the party. Old
+clients ignore the chat messages, so the protocol version is unchanged.
+
 ## Updates
 
 A new service worker installs and waits. The update bar offers Reload or Not

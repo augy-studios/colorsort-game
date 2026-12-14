@@ -48,6 +48,7 @@ export const icons = {
   // The two modes: a drop of water, and a hex nut.
   water: svg(`<path d="M12 3c3.6 4.6 6.3 8.3 6.3 11.6a6.3 6.3 0 0 1-12.6 0C5.7 11.3 8.4 7.6 12 3Z"/><path d="M9 15a3 3 0 0 0 3 3"/>`),
   nut: svg(`<path d="m12 3 7.8 4.5v9L12 21l-7.8-4.5v-9Z"/><circle cx="12" cy="12" r="3.2"/>`),
+  chat: svg(`<path d="M4 5.5A2.5 2.5 0 0 1 6.5 3h11A2.5 2.5 0 0 1 20 5.5v8a2.5 2.5 0 0 1-2.5 2.5H10l-4.5 4v-4h-1A2.5 2.5 0 0 1 4 13.5v-8Z"/>`),
   level: svg(`<path d="M4 20h4v-5H4ZM10 20h4V10h-4ZM16 20h4V4h-4Z"/>`),
   heartFilled: `<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path fill="currentColor" d="M12 20.5 4.2 12.9A4.8 4.8 0 0 1 12 6.6a4.8 4.8 0 0 1 7.8 6.3Z"/></svg>`,
   card: svg(`<rect x="5" y="3" width="14" height="18" rx="2.5"/><path d="M10 9.5a2 2 0 1 1 3 1.7c-.6.4-1 .8-1 1.5v.6M12 16.2v.1"/>`),

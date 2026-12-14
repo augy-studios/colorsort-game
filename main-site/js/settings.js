@@ -9,6 +9,7 @@
 // when the first level is sent, and the queue says if it was refused.
 
 import { api } from "./api.js";
+import { chatEnabled, setChatEnabled } from "./chat-core.js";
 import { cleanDifficulty, cleanMode } from "./rules.js";
 import { closeModal, openModal, store } from "./ui.js";
 
@@ -100,6 +101,10 @@ function render() {
   document.querySelector('[data-setting="auto_submit"]').disabled = !s.name;
   $("autoNote").classList.toggle("hidden", Boolean(s.name));
 
+  const chatOn = chatEnabled();
+  $("chatSwitch").setAttribute("aria-checked", String(chatOn));
+  $("chatSwitch").querySelector(".switch-state").textContent = chatOn ? "On" : "Off";
+
   document.querySelectorAll("#viewToggle [data-view]").forEach((el) => {
     const on = el.dataset.view === s.view;
     el.classList.toggle("active", on);
@@ -167,6 +172,12 @@ export function initSettings() {
   });
   document.querySelectorAll("#settingsModal [data-setting]").forEach((el) => {
     el.addEventListener("click", () => saveSettings({ [el.dataset.setting]: !getSettings()[el.dataset.setting] }));
+  });
+  // Device-wide, shared with every uwugames game; not one of this game's settings.
+  $("chatSwitch").addEventListener("click", () => {
+    setChatEnabled(!chatEnabled());
+    render();
+    document.dispatchEvent(new CustomEvent("uwugames:chat"));
   });
   $("viewToggle").addEventListener("click", (e) => {
     const btn = e.target.closest("[data-view]");

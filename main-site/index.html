@@ -498,6 +498,29 @@
         </div>
     </div>
 
+    <!-- Live chat: peer to peer in party games and online matches only. -->
+    <div id="chat" class="chat" hidden>
+        <button id="chatBtn" class="glass-btn chat-btn" type="button" aria-label="Chat" aria-expanded="false" aria-controls="chatPanel">
+            <span data-icon="chat"></span><span id="chatBadge" class="chat-badge" hidden>0</span>
+        </button>
+        <section id="chatPanel" class="chat-panel" aria-label="Chat" hidden>
+            <div class="chat-head">
+                <strong>Chat</strong>
+                <button id="chatOffBtn" class="chat-link" type="button">Turn chat off</button>
+                <button id="chatCloseBtn" class="icon-btn small" type="button" aria-label="Close chat"><span data-icon="close"></span></button>
+            </div>
+            <div id="chatPlayers" class="chat-players" hidden></div>
+            <ol id="chatLog" class="chat-log" role="log" aria-live="polite" aria-label="Messages"></ol>
+            <div id="chatQuick" class="chat-quick" aria-label="Quick chat"></div>
+            <form id="chatForm" class="chat-form" autocomplete="off">
+                <label for="chatInput" class="visually-hidden">Message</label>
+                <input id="chatInput" class="field" type="text" placeholder="Say something" maxlength="140" enterkeyhint="send" spellcheck="false">
+                <span id="chatCount" class="chat-count" aria-hidden="true" hidden></span>
+                <button class="btn btn-primary" type="submit">Send</button>
+            </form>
+        </section>
+    </div>
+
     <!-- Settings modal -->
     <div class="modal-backdrop hidden" id="settingsModal">
         <div class="modal glass" role="dialog" aria-modal="true" aria-labelledby="settingsModalTitle">
@@ -541,6 +564,12 @@
             </div>
             <button class="setting-toggle" type="button" role="switch" aria-checked="true" data-setting="symbols">
                 <span>Show a symbol on each colour</span>
+                <span class="switch-state"></span><span class="switch" aria-hidden="true"></span>
+            </button>
+
+            <p class="modal-section-label">Chat</p>
+            <button class="setting-toggle" type="button" role="switch" aria-checked="true" id="chatSwitch">
+                <span>Live chat in party games and online matches</span>
                 <span class="switch-state"></span><span class="switch" aria-hidden="true"></span>
             </button>
 
