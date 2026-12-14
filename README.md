@@ -120,6 +120,12 @@ host starts the game when the match is full, or after 30 seconds if at least
 two are in; with nobody after 30 seconds the search can be run again.
 Online matches are party games, so they are not scored.
 
+A reload does not end an online match. The tab remembers it for 15 minutes
+after it was last in use (`uwusort.onlineMatch` in sessionStorage): the host
+reopens the same code with the same options as an ordinary party, to be
+started by hand, and the guests join it again, retrying for 20 seconds while
+the host is back. A reload never starts a new search.
+
 Skill is a percentile worked out on the server (`api/_lib/skill.js`, the
 `uwusort_match_skill` function) from this browser's own named levels: its best
 score in each mode against the Best score board, the better mode counting. A
