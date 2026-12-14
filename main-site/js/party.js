@@ -33,6 +33,8 @@ import {
   normaliseCode,
 } from "./p2p.js";
 import { qrToSvg } from "./qr.js";
+import { MatchSearch, formatWait } from "./matchmaking.js";
+import { clientKey as apiClientKey } from "./api.js";
 import {
   DIFFICULTIES,
   EXTRA,
@@ -64,6 +66,11 @@ import { celebrate } from "./confetti.js";
 import { copyText, currentView, escapeHtml, formatTime, showView, store } from "./ui.js";
 
 const MAX_PLAYERS = 4;
+// Online matches: the host waits this long for the others, and a guest keeps
+// trying a host that has not reached the broker yet for this long.
+const MATCH_WAIT_MS = 30000;
+const JOIN_RETRY_MS = 2000;
+const JOIN_GIVE_UP_MS = 20000;
 const HOST_CODE_KEY = "uwusort.hostCode";
 const LAST_CODE_KEY = "uwusort.lastCode";
 const CLIENT_ID_KEY = "uwusort.clientId";
@@ -115,6 +122,8 @@ function renderStatus(detail) {
   if (detail.relay && detail.status === "connected" && viaRelay) text = "Connected via relay.";
   $("partyStatus").textContent = text;
   $("partyStatus").classList.toggle("error", detail.status === "error" || detail.status === "unreachable");
+  const failed = detail.status === "error" || detail.status === "unreachable";
+  $("matchAgainBtn").hidden = !(match && failed);
   if (detail.status === "connected" || detail.status === "waiting") wakeLock(true);
   if (detail.status === "idle") wakeLock(false);
 }
@@ -199,7 +208,9 @@ function renderParty(snap) {
   if (snap.phase === "lobby") {
     showPanel("partyLobby");
     $("lobbyPlayers").innerHTML = players;
-    $("lobbyCount").textContent = `${snap.players.length} of ${MAX_PLAYERS} players`;
+    $("lobbyCount").textContent = `${snap.players.length} of ${match ? match.size : MAX_PLAYERS} players`;
+    renderFound($("lobbyMatch"), Boolean(match));
+    $("newCodeBtn").hidden = Boolean(match);
     const o = snap.options;
     const press = (id, attr, value) =>
       document.querySelectorAll(`#${id} [data-${attr}]`).forEach((el) => {
@@ -421,6 +432,7 @@ function saveParty() {
     count: H.count,
     game: g && { seed: g.seed.text, logs: g.logs, startEpoch: g.startEpoch, at: g.at },
     replay: H.replay,
+    online: H.online === true,
   };
   try {
     sessionStorage.setItem(PARTY_KEY, JSON.stringify(data));
@@ -444,6 +456,7 @@ function loadParty() {
     if (!data || !isValidCode(data.code) || !Array.isArray(data.seats) || !data.seats.length) return null;
     const party = freshParty();
     party.code = data.code;
+    party.online = data.online === true;
     party.seats = data.seats.slice(0, MAX_PLAYERS).map((s, i) => ({ cid: String(s.cid), name: cleanText(s.name, 20) || `Player ${i + 1}`, peer: null, connected: i === 0, heard: 0 }));
     party.options = cleanOptions(data.options);
     party.count = Number(data.count) || 0;
@@ -666,6 +679,7 @@ function guestJoined(peer, metadata) {
   }
   saveParty();
   broadcast();
+  if (autoStartTimer && H.phase === "lobby" && H.seats.length >= (match?.size ?? MAX_PLAYERS)) hostStartGame();
 }
 
 function guestGone(peer) {
@@ -705,19 +719,32 @@ function hostMessage({ message, from }) {
   }
 }
 
-async function startHosting() {
+// `onlineCode`: an online match hosts under exactly the code the matchmaker
+// gave out, and leaves the stored personal host code alone.
+async function startHosting(onlineCode) {
   if (hostConn) return;
   role = "host";
+  if (typeof onlineCode === "string") {
+    H = freshParty();
+    H.code = onlineCode;
+    H.online = true;
+  }
   H ??= loadParty() ?? freshParty();
-  const stored = store.get(HOST_CODE_KEY);
-  H.code ??= isValidCode(stored) ? stored : generateCode();
-  store.set(HOST_CODE_KEY, H.code);
+  if (!H.online) {
+    const stored = store.get(HOST_CODE_KEY);
+    H.code ??= isValidCode(stored) ? stored : generateCode();
+    store.set(HOST_CODE_KEY, H.code);
+  }
   showCode(H.code);
   saveParty();
   broadcast();
 
   hostConn = new Host({ maxGuests: MAX_PLAYERS - 1 });
   hostConn.addEventListener("status", ({ detail }) => {
+    if (detail.taken && H?.online) {
+      matchFailed(detail.message);
+      return;
+    }
     if (detail.taken && !retriedTaken) {
       retriedTaken = true;
       restartWithFreshCode();
@@ -730,15 +757,21 @@ async function startHosting() {
   hostConn.addEventListener("leave", ({ detail }) => guestGone(detail.id));
   hostConn.addEventListener("message", ({ detail }) => hostMessage(detail));
   hostTimers = [setInterval(hostTick, 500), setInterval(broadcast, 50)];
+  if (H.online && H.phase === "lobby" && typeof onlineCode === "string") {
+    autoStartTimer = setTimeout(autoStartExpired, MATCH_WAIT_MS);
+  }
 
   try {
     await hostConn.start(H.code);
   } catch {
-    renderStatus({ status: "error", message: "Could not load pairing. Check your connection." });
+    if (H?.online) matchFailed("Could not load pairing. Check your connection.");
+    else renderStatus({ status: "error", message: "Could not load pairing. Check your connection." });
   }
 }
 
 function stopHosting() {
+  clearTimeout(autoStartTimer);
+  autoStartTimer = null;
   hostTimers.forEach(clearInterval);
   hostTimers = [];
   hostConn?.close();
@@ -762,6 +795,8 @@ function showCode(code) {
 
 function hostStartGame() {
   if (!H || H.phase === "game" || H.seats.length < 2) return;
+  clearTimeout(autoStartTimer);
+  autoStartTimer = null;
   H.game = newGame();
   H.count += 1;
   H.phase = "game";
@@ -806,6 +841,7 @@ function hostLeave() {
   stopHosting();
   H = null;
   role = null;
+  match = null;
   try {
     sessionStorage.removeItem(PARTY_KEY);
   } catch {
@@ -990,7 +1026,7 @@ async function attempt(next) {
   });
 
   if (mode === "direct" && !$("partyChoose").hidden) $("partyStatus").textContent = "Connecting.";
-  const name = cleanText($("joinName").value, 20) || getSettings().name || "";
+  const name = match ? cleanText(getSettings().name, 20) : cleanText($("joinName").value, 20) || getSettings().name || "";
   try {
     await guest.connect(code, { cid: clientId(), name }, {
       iceServers,
@@ -1027,8 +1063,23 @@ function onGuestStatus(mine, detail) {
     return;
   }
 
+  // An online match: the host may not have reached the broker yet.
+  if (detail.status === "error" && detail.type === "peer-unavailable" && joinRetry) {
+    if (Date.now() - joinRetry.since < JOIN_GIVE_UP_MS) {
+      const token = joinRetry;
+      $("partyStatus").textContent = "Waiting for the host.";
+      $("partyStatus").classList.remove("error");
+      setTimeout(() => {
+        if (joinRetry === token && role === "guest" && guest === mine) join(guestCode);
+      }, JOIN_RETRY_MS);
+      return;
+    }
+    joinRetry = null;
+  }
+
   renderStatus(detail);
   if (detail.status === "connected") {
+    joinRetry = null;
     rejoins = 0;
     prefetch = null;
     if (detail.relay) session.set(guestCode);
@@ -1057,6 +1108,8 @@ function guestLeave() {
   guest?.leave();
   guest = null;
   role = null;
+  match = null;
+  joinRetry = null;
   clearInterval(staleTimer);
   store.remove(LAST_CODE_KEY);
   session.remove();
@@ -1064,9 +1117,149 @@ function guestLeave() {
   showChoose();
 }
 
+/* ---- online matches ---- */
+
+let search = null;
+let match = null; // { size, players, settings, role, code } once matched
+let matchSize = 2;
+let autoStartTimer = null;
+let joinRetry = null; // { since } while a matched guest retries the host
+
+function cancelSearch() {
+  search?.cancel();
+  search = null;
+  $("matchIdle").hidden = false;
+  $("matchBusy").hidden = true;
+}
+
+// The options this device would host with, as short display values.
+function hostSettings() {
+  const o = freshParty().options;
+  return {
+    format: o.format === "race" ? "Race" : "Take turns",
+    mode: MODES[o.mode].label,
+    difficulty: DIFFICULTIES[o.difficulty].label,
+    level: o.level,
+  };
+}
+
+function renderFound(el, show) {
+  el.hidden = !show || !match;
+  if (el.hidden) return;
+  const s = match.settings ?? {};
+  const opts = ["format", "mode", "difficulty"].map((k) => s[k]).filter((v) => typeof v === "string");
+  if (Number.isFinite(s.level)) opts.push(`level ${s.level}`);
+  el.innerHTML =
+    `<p class="field-label">Online match</p>` +
+    `<p class="field-note">Match found. ${opts.length ? escapeHtml(opts.join(", ")) + "." : ""}</p>` +
+    `<ol class="players">${match.players
+      .map((p, i) => `<li>${escapeHtml(p.name || `Player ${i + 1}`)}${p.host ? " <small>(host)</small>" : ""}</li>`)
+      .join("")}</ol>`;
+}
+
+function startSearch() {
+  if (search || role) return;
+  const s = getSettings();
+  match = null;
+  joinRetry = null;
+  search = new MatchSearch({
+    clientKey: apiClientKey(),
+    size: matchSize,
+    code: generateCode(),
+    name: cleanText(s.name, 20),
+    settings: hostSettings(),
+  });
+  const mine = search;
+  $("partyStatus").textContent = "";
+  $("partyStatus").classList.remove("error");
+  $("matchAgainBtn").hidden = true;
+  $("matchIdle").hidden = true;
+  $("matchBusy").hidden = false;
+  $("matchWait").textContent = "Searching for players… 0:00";
+  $("matchOthers").textContent = "";
+  mine.addEventListener("status", ({ detail }) => {
+    if (search !== mine) return;
+    $("matchWait").textContent = `Searching for players… ${formatWait(detail.waitedMs)}`;
+    $("matchOthers").textContent =
+      detail.searching === 1 ? "1 other is searching." : `${detail.searching} others are searching.`;
+  });
+  mine.addEventListener("error", ({ detail }) => {
+    if (search !== mine) return;
+    search = null;
+    $("matchIdle").hidden = false;
+    $("matchBusy").hidden = true;
+    renderStatus({ status: "error", message: detail.message });
+    $("matchAgainBtn").hidden = false;
+  });
+  mine.addEventListener("matched", ({ detail }) => {
+    if (search !== mine) return;
+    search = null;
+    $("matchBusy").hidden = true;
+    onMatched(detail);
+  });
+  mine.start();
+}
+
+function onMatched(detail) {
+  const size = Math.min(MAX_PLAYERS, Math.max(2, detail.size));
+  match = { size, players: detail.players, settings: detail.settings, role: detail.role, code: detail.code };
+  if (!isValidCode(detail.code)) {
+    matchFailed("The match could not be set up.");
+    return;
+  }
+  if (detail.role === "host") {
+    startHosting(detail.code);
+    return;
+  }
+  renderFound($("matchFound"), true);
+  joinRetry = { since: Date.now() };
+  join(detail.code);
+}
+
+// Leaves whatever an online match had started and offers another search.
+function matchReset() {
+  stopHosting();
+  H = null;
+  const old = guest;
+  guest = null;
+  old?.close();
+  attemptId++;
+  role = null;
+  joinRetry = null;
+  try {
+    sessionStorage.removeItem(PARTY_KEY);
+  } catch {
+    // Nothing kept.
+  }
+  wakeLock(false);
+  showChoose();
+}
+
+function matchFailed(message) {
+  const keep = match;
+  matchReset();
+  match = keep;
+  renderStatus({ status: "error", message });
+}
+
+// The host's 30 seconds are up.
+function autoStartExpired() {
+  autoStartTimer = null;
+  if (!H?.online || H.phase !== "lobby") return;
+  if (H.seats.length >= 2) hostStartGame();
+  else matchFailed("Nobody joined the match.");
+}
+
 /* ---- the choose panel ---- */
 
 function showChoose() {
+  match = null;
+  $("matchFound").hidden = true;
+  $("matchAgainBtn").hidden = true;
+  if (!search) {
+    $("matchIdle").hidden = false;
+    $("matchBusy").hidden = true;
+  }
   showView("party");
   showPanel("partyChoose");
   $("partyStatus").textContent = navigator.onLine === false ? "Party games need a connection to pair." : "";
@@ -1115,9 +1308,38 @@ export function initParty({ board: b, replayer: r }) {
   const remembered = store.get(LAST_CODE_KEY) ?? "";
   if (remembered) $("joinCode").value = remembered;
 
-  $("hostBtn").addEventListener("click", () => startHosting());
+  $("hostBtn").addEventListener("click", () => {
+    cancelSearch();
+    match = null;
+    joinRetry = null;
+    startHosting();
+  });
+  $("matchSize").addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-match-size]");
+    if (!btn) return;
+    matchSize = Math.min(MAX_PLAYERS, Math.max(2, Number(btn.dataset.matchSize)));
+    document.querySelectorAll("#matchSize [data-match-size]").forEach((b) => {
+      const on = b === btn;
+      b.classList.toggle("active", on);
+      b.setAttribute("aria-pressed", String(on));
+    });
+  });
+  $("matchBtn").addEventListener("click", startSearch);
+  $("matchAgainBtn").addEventListener("click", () => {
+    matchReset();
+    $("partyStatus").textContent = "";
+    $("partyStatus").classList.remove("error");
+    startSearch();
+  });
+  $("matchCancelBtn").addEventListener("click", cancelSearch);
+  document.addEventListener("uwusort:view", ({ detail }) => {
+    if (detail !== "party") cancelSearch();
+  });
   $("joinForm").addEventListener("submit", (e) => {
     e.preventDefault();
+    cancelSearch();
+    match = null;
+    joinRetry = null;
     join($("joinCode").value);
   });
   $("partyStartBtn").addEventListener("click", hostStartGame);

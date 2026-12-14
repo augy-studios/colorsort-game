@@ -183,6 +183,32 @@ Cloudflare also sees the IP addresses and how much traffic passes, and a
 relayed guest's peers see a Cloudflare address instead of its own. The
 privacy policy should say so.
 
+## Online matches
+
+"Find a match" on the party panel pairs strangers who are searching too, then
+plays over the usual peer to peer pairing. The searcher picks a match size (2
+to 4); only players who picked the same size are matched. A search polls
+`POST /api/match` about every two seconds, into one queue shared by every
+uwugames app (`uwugames_matchmaking`). Skill comes first: the window starts
+at plus or minus 0.1 of a percentile and widens, and after 30 seconds anyone
+matches. The longest waiting player hosts, under the code they searched with,
+and their options apply; the others see them on the "Match found" screen. The
+host starts the game when the match is full, or after 30 seconds if at least
+two are in; with nobody after 30 seconds the search can be run again.
+Online matches are party games, so they are not scored.
+
+Skill is a percentile worked out on the server (`api/_lib/skill.js`, the
+`uwusort_match_skill` function) from this browser's own named levels: its best
+score in each mode against the Best score board, the better mode counting. A
+browser with none is unrated. The browser never sends a skill.
+
+Two migrations: `migrations/002_uwugames_matchmaking.sql` (shared by every
+uwugames app, safe to run again) and `migrations/003_uwusort_match_skill.sql`.
+Without 003, matchmaking still works, unrated.
+
+By hand in Vercel: a Firewall rule for `/api/match`, keyed by IP, 120
+requests per 60 seconds, action Deny. A search polls about 30 times a minute.
+
 ## Updates
 
 A new service worker installs and waits. The update bar offers Reload or Not
@@ -197,6 +223,7 @@ Bump `VERSION` in `sw.js` on every change to anything in this directory.
 | `POST /api/play/record` | `client_key, play_id, seed, run_id?, log, duration_ms, at?, name?` | `play_id, score, in_order, timed`, and the standing if named |
 | `POST /api/leaderboard/submit` | `client_key, play_id, name` | `name, score, best_score, rank, total, levels, total_rank, top_level, level_rank` |
 | `POST /api/leaderboard/name` | `name` | `name`, cleaned, or a `400` saying why not |
+| `POST /api/match` | `client_key, action?, ticket?, size, code, name?, settings?` | `status` waiting or matched, with the match |
 | `POST /api/turn` | `{}` | `iceServers, ttl`: Cloudflare TURN credentials for 4 hours |
 | `GET /api/leaderboard` | `?mode=water\|bolts&board=best\|total\|level&difficulty=easy\|medium\|hard` | `entries`, cached 30 s |
 | `POST /api/replay/create` | `replay`, and `play_id, client_key` for a recorded level | `id`, for `/r/<id>` |

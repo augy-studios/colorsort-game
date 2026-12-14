@@ -290,6 +290,23 @@
                 <div id="partyChoose">
                     <h3 class="panel-title">Play with others</h3>
                     <p class="field-note">Two to four players, each on their own device. Joining works best on the same wifi, or with one device sharing a hotspot for the others. Party games are not scored.</p>
+                    <div id="matchIdle" class="match-box">
+                        <p class="field-label">Find a match online</p>
+                        <p class="field-note">Play strangers who are searching too. Players of a similar level are matched first.</p>
+                        <div class="mode-toggle thirds" id="matchSize">
+                            <button class="mode-btn" type="button" data-match-size="2" aria-pressed="true">2 players</button>
+                            <button class="mode-btn" type="button" data-match-size="3" aria-pressed="false">3 players</button>
+                            <button class="mode-btn" type="button" data-match-size="4" aria-pressed="false">4 players</button>
+                        </div>
+                        <button id="matchBtn" class="btn btn-primary pill" type="button"><span data-icon="users"></span>Find a match</button>
+                        <button id="matchAgainBtn" class="btn btn-quiet pill" type="button" hidden><span data-icon="refresh"></span>Search again</button>
+                    </div>
+                    <div id="matchBusy" class="match-box" hidden>
+                        <p id="matchWait" class="field-label" role="status" aria-live="polite">Searching for players… 0:00</p>
+                        <p id="matchOthers" class="field-note"></p>
+                        <button id="matchCancelBtn" class="btn btn-quiet pill" type="button"><span data-icon="close"></span>Cancel</button>
+                    </div>
+                    <div id="matchFound" class="match-box" hidden></div>
                     <div class="panel-actions">
                         <button id="hostBtn" class="btn btn-primary pill" type="button"><span data-icon="wifi"></span>Host a party</button>
                     </div>
@@ -316,6 +333,7 @@
                             <button id="newCodeBtn" class="btn btn-quiet pill" type="button"><span data-icon="refresh"></span>New code</button>
                         </div>
                     </div>
+                    <div id="lobbyMatch" class="match-box" hidden></div>
                     <p class="guest-only field-note">Waiting for the host to start the game.</p>
                     <p class="field-label"><span id="lobbyCount"></span></p>
                     <ol id="lobbyPlayers" class="players"></ol>

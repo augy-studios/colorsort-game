@@ -786,6 +786,18 @@ code {
 .party { --board-room: 470px; }
 .party-status { min-height: 1.5em; }
 .card .party-status.error { color: var(--error); }
+.match-box {
+  width: 100%;
+  max-width: 460px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--surface-border);
+}
+.match-box[hidden] { display: none; }
+.match-box ol { margin: 0; padding-left: 1.2em; text-align: left; }
 #partyChoose,
 #partyLobby,
 #partyGame,
