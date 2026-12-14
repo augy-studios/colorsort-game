@@ -172,6 +172,10 @@ Without 003, matchmaking still works, unrated.
 By hand in Vercel: a Firewall rule for `/api/match`, keyed by IP, 120
 requests per 60 seconds, action Deny. A search polls about 30 times a minute.
 
+## Live chat
+
+Party games and online matches have a peer to peer chat, and the host can remove a player. Kicks also use a hidden random per-browser id so a reload doesn't get round them; the id isn't the leaderboard key and never leaves the game connection.
+
 ## Leaderboard integrity
 
 A browser game cannot prove its score, and every level is dealt in the

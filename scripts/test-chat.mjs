@@ -65,6 +65,58 @@ check(bans.cids().join() === "cid1", "client keys listed for saving");
 bans.ban(null, "");
 check(!bans.has("", ""), "empty ids never match");
 
+/* the hidden player id */
+const pidMod = await import(pathToFileURL(join(JS, "player-id.js")).href);
+const mem = (init = {}) => ({ data: { ...init }, getItem(k) { return k in this.data ? this.data[k] : null; }, setItem(k, v) { this.data[k] = String(v); }, removeItem(k) { delete this.data[k]; } });
+const storeA = mem();
+globalThis.localStorage = storeA;
+const idA = pidMod.getPlayerId();
+check(pidMod.validPlayerId(idA) === idA, "a fresh id is valid");
+check(pidMod.getPlayerId() === idA && storeA.data["uwugames.playerId"] === idA, "id stable across calls and stored");
+// A new module instance (a reload) with the same storage reads the same id.
+const reloaded = await import(pathToFileURL(join(JS, "player-id.js")).href + "?reload=1");
+check(reloaded.getPlayerId() === idA, "id stable across a reload");
+globalThis.localStorage = mem({ "uwugames.playerId": "!!junk!!" });
+const junkMod = await import(pathToFileURL(join(JS, "player-id.js")).href + "?junk=1");
+const fixed = junkMod.getPlayerId();
+check(junkMod.validPlayerId(fixed) === fixed && fixed !== "!!junk!!" && globalThis.localStorage.data["uwugames.playerId"] === fixed, "junk stored id replaced");
+for (const bad of [null, undefined, 5, {}, [], "short", "x".repeat(65), "has space!!", "bad/char/here"]) {
+  check(pidMod.validPlayerId(bad) === null, `invalid id rejected: ${JSON.stringify(bad)}`);
+}
+check(pidMod.validPlayerId("abcdefgh") === "abcdefgh" && pidMod.validPlayerId("a".repeat(64)) === "a".repeat(64), "boundary lengths accepted");
+
+/* a banned pid is refused even with a new peer id and client key */
+const pbans = chat.makeBanList();
+pbans.ban("peerOld", "cidOld", idA);
+check(pbans.has("peerNew", "cidNew", idA), "banned pid refused with new peer and cid");
+check(!pbans.has("peerNew", "cidNew", fixed) && !pbans.has("peerNew", "cidNew", null), "other pid not refused");
+check(pbans.pids().join() === idA, "pids listed for saving");
+
+/* pending links: no seat before hello, dropped after the wait */
+const timers = [];
+const dropped = [];
+const pend = chat.makePendingLinks({ waitMs: 10000, drop: (p) => dropped.push(p), setTimer: (fn, ms) => { const t = { fn, ms, off: false }; timers.push(t); return t; }, clearTimer: (t) => { t.off = true; } });
+pend.add("p1", { cid: "c1" });
+pend.add("p2", { cid: "c2" });
+check(pend.has("p1") && timers[0].ms === 10000, "link held pending for 10 s");
+check(pend.take("p1").metadata.cid === "c1" && timers[0].off && !pend.has("p1"), "hello takes the link and stops its timer");
+timers[1].fn();
+check(dropped.join() === "p2" && !pend.has("p2"), "silent link dropped");
+
+/* bans survive a host reload with the same code */
+const session = mem();
+chat.writeBannedPids(session, "uwusort.bannedPids", pbans.pids());
+const rehosted = chat.makeBanList();
+for (const pid of chat.readBannedPids(session, "uwusort.bannedPids")) rehosted.ban(null, null, pid);
+check(rehosted.has("peerX", "", idA), "ban restored after a simulated reload");
+chat.clearBannedPids(session, "uwusort.bannedPids");
+check(chat.readBannedPids(session, "uwusort.bannedPids").length === 0, "bans cleared for a new code");
+session.setItem("uwusort.bannedPids", "not json");
+check(chat.readBannedPids(session, "uwusort.bannedPids").length === 0, "junk stored bans ignored");
+const many = Array.from({ length: 60 }, (_, i) => `pid-${String(i).padStart(4, "0")}-xxxx`);
+chat.writeBannedPids(session, "uwusort.bannedPids", many);
+check(JSON.parse(session.data["uwusort.bannedPids"]).length === 50, "stored bans capped at 50");
+
 if (failures) {
   console.error(`${failures} failed`);
   process.exit(1);

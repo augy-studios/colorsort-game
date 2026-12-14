@@ -15,25 +15,90 @@
 //   host to a guest { type: "kicked" }
 // Names always come from the host's own player list, never from a message.
 
+import { validPlayerId } from "./player-id.js";
 import { CHAT_KEEP, CHAT_MAX, QUICK_CHAT, chatEnabled, cleanChat, makeRateLimit, setChatEnabled } from "./chat-core.js";
 
 export { makeRateLimit };
 
 /* ---- host side, no DOM ---- */
 
-// Who the host refuses for the rest of the session: peer ids and client keys.
+// Who the host refuses for the rest of the session: peer ids, client keys and
+// hidden player ids (js/player-id.js). A player id is never shown or relayed.
 export function makeBanList() {
   const peers = new Set();
   const cids = new Set();
+  const pids = new Set();
   return {
-    ban(peer, cid) {
+    ban(peer, cid, pid) {
       if (peer) peers.add(peer);
       if (cid) cids.add(cid);
+      if (pid) pids.add(pid);
     },
-    has(peer, cid) {
-      return Boolean((peer && peers.has(peer)) || (cid && cids.has(cid)));
+    has(peer, cid, pid) {
+      return Boolean((peer && peers.has(peer)) || (cid && cids.has(cid)) || (pid && pids.has(pid)));
     },
     cids: () => [...cids],
+    pids: () => [...pids],
+  };
+}
+
+// Banned player ids survive a host reload that re-hosts the same code: kept
+// in sessionStorage as a JSON array of at most BANNED_PIDS_MAX, newest last.
+export const BANNED_PIDS_MAX = 50;
+
+export function readBannedPids(storage, key) {
+  try {
+    const list = JSON.parse(storage.getItem(key) ?? "[]");
+    return Array.isArray(list) ? list.map(validPlayerId).filter(Boolean).slice(-BANNED_PIDS_MAX) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function writeBannedPids(storage, key, pids) {
+  try {
+    storage.setItem(key, JSON.stringify(pids.slice(-BANNED_PIDS_MAX)));
+  } catch {
+    // Not kept across a reload.
+  }
+}
+
+export function clearBannedPids(storage, key) {
+  try {
+    storage.removeItem(key);
+  } catch {
+    // Nothing kept.
+  }
+}
+
+// Links that have connected but not yet said hello. A guest takes no seat and
+// shows in no list until its hello passes the ban check; one that never says
+// hello is dropped after `waitMs`. Timers are injectable for the tests.
+export function makePendingLinks({ waitMs = 10000, drop, setTimer = setTimeout, clearTimer = clearTimeout }) {
+  const map = new Map();
+  return {
+    add(peer, metadata) {
+      this.remove(peer);
+      map.set(peer, { metadata, timer: setTimer(() => {
+        map.delete(peer);
+        drop(peer);
+      }, waitMs) });
+    },
+    // The entry for `peer`, removed and its timer stopped; null if none.
+    take(peer) {
+      const entry = map.get(peer);
+      if (!entry) return null;
+      clearTimer(entry.timer);
+      map.delete(peer);
+      return entry;
+    },
+    remove(peer) {
+      this.take(peer);
+    },
+    has: (peer) => map.has(peer),
+    clear() {
+      for (const peer of [...map.keys()]) this.remove(peer);
+    },
   };
 }
 

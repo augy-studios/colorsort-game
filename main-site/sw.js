@@ -40,7 +40,7 @@
 //    and cached TURN credentials (docs/CFTURN-p2p-spec.md) are a spending
 //    token that expires.
 
-const VERSION = "uwusort-v16";
+const VERSION = "uwusort-v17";
 
 const SHELL = `uwusort-shell-${VERSION}`;
 
@@ -71,6 +71,7 @@ const PRECACHE = [
   "/js/p2p.js",
   "/js/palette.js",
   "/js/party.js",
+  "/js/player-id.js",
   "/js/puzzle.js",
   "/js/qr.js",
   "/js/queue.js",

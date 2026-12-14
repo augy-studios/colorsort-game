@@ -36,7 +36,8 @@ import {
 } from "./p2p.js";
 import { qrToSvg } from "./qr.js";
 import * as chat from "./chat.js";
-import { makeBanList, makeRateLimit, relayChat } from "./chat.js";
+import { clearBannedPids, makeBanList, makePendingLinks, makeRateLimit, readBannedPids, relayChat, writeBannedPids } from "./chat.js";
+import { validPlayerId } from "./player-id.js";
 import { chatEnabled, cleanChat } from "./chat-core.js";
 import { MatchSearch, formatWait } from "./matchmaking.js";
 import { api, clientKey as apiClientKey } from "./api.js";
@@ -87,6 +88,10 @@ const RELAY_KEY = "uwusort.relayCode";
 const PREFETCH_AFTER_MS = 5000;
 // The host's party, in this tab only: a reload carries on with it.
 const PARTY_KEY = "uwusort.party";
+// sessionStorage: banned hidden player ids, kept with the party (cap 50).
+const BANNED_PIDS_KEY = "uwusort.bannedPids";
+// A guest that connects must say hello within this long or is dropped.
+const HELLO_WAIT_MS = 10000;
 // sessionStorage: the ranked match whose result this tab already sent.
 const SENT_KEY = "uwusort.rankedSent";
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -672,6 +677,7 @@ function loadParty() {
     party.online = data.online === true;
     party.ranked = UUID.test(data.ranked?.raceId ?? "") && UUID.test(data.ranked?.runId ?? "") ? { raceId: data.ranked.raceId, runId: data.ranked.runId } : null;
     party.size = Number.isInteger(data.size) ? Math.min(MAX_PLAYERS, Math.max(2, data.size)) : null;
+    for (const pid of readBannedPids(sessionStorage, BANNED_PIDS_KEY)) party.banned.ban(null, null, pid);
     for (const cid of Array.isArray(data.banned) ? data.banned.slice(0, 16) : []) party.banned.ban(null, String(cid).slice(0, 32));
     party.seats = data.seats.slice(0, MAX_PLAYERS).map((s, i) => ({ cid: String(s.cid), name: cleanText(s.name, 20) || `Player ${i + 1}`, peer: null, connected: i === 0, heard: 0 }));
     party.options = cleanOptions(data.options);
@@ -879,23 +885,42 @@ function seatOf(peer) {
   return H.seats.findIndex((s, i) => i > 0 && s.peer === peer);
 }
 
+// Refuses a guest: told, then dropped a moment later so the message arrives.
+function refuseGuest(peer, type) {
+  hostConn.send({ type }, peer);
+  const link = hostConn.links.get(peer);
+  setTimeout(() => link && hostConn.drop(link), 300);
+}
+
+// A link just opened. It is held, with no seat, until its hello (which carries
+// the hidden player id) has passed the ban check. Only the peer id and client
+// key from the connect metadata can be checked now.
 function guestJoined(peer, metadata) {
   const cid = typeof metadata?.cid === "string" ? metadata.cid.slice(0, 32) : "";
-  const name = cleanText(metadata?.name, 20);
   if (H.banned.has(peer, cid)) {
-    hostConn.send({ type: "kicked" }, peer);
-    const link = hostConn.links.get(peer);
-    setTimeout(() => link && hostConn.drop(link), 300);
+    refuseGuest(peer, "kicked");
+    return;
+  }
+  pendingLinks.add(peer, metadata);
+}
+
+// The guest's hello arrived: now it may take (or retake) a seat.
+function seatGuest(peer, metadata, pid) {
+  const cid = typeof metadata?.cid === "string" ? metadata.cid.slice(0, 32) : "";
+  const name = cleanText(metadata?.name, 20);
+  if (H.banned.has(peer, cid, pid)) {
+    refuseGuest(peer, "kicked");
     return;
   }
   let i = cid ? H.seats.findIndex((s, j) => j > 0 && s.cid === cid) : -1;
   if (i > 0) {
     H.seats[i].peer = peer;
+    H.seats[i].pid = pid;
     H.seats[i].connected = true;
     H.seats[i].heard = Date.now();
     if (H.phase === "game" && !isRace()) logEntry(0, [gameTime(), JOIN, i]);
   } else if (H.phase === "lobby" && H.seats.length < MAX_PLAYERS) {
-    H.seats.push({ cid, name: name || `Player ${H.seats.length + 1}`, peer, connected: true, heard: Date.now() });
+    H.seats.push({ cid, pid, name: name || `Player ${H.seats.length + 1}`, peer, connected: true, heard: Date.now() });
   } else {
     hostConn.send({ type: H.phase === "lobby" ? "full" : "started" }, peer);
     const link = hostConn.links.get(peer);
@@ -910,6 +935,15 @@ function guestJoined(peer, metadata) {
 /* ---- chat and removing players, on the host ---- */
 
 const limiter = makeRateLimit();
+
+// Links waiting for their hello; one that stays silent is dropped.
+const pendingLinks = makePendingLinks({
+  waitMs: HELLO_WAIT_MS,
+  drop: (peer) => {
+    const link = hostConn?.links.get(peer);
+    if (link) hostConn.drop(link);
+  },
+});
 
 // A message from seat i (0 is the host's own), cleaned and relayed to all.
 function hostChat(i, raw) {
@@ -937,7 +971,8 @@ function hostKick(i) {
   // The list may have changed while the question was open.
   if (H.seats.indexOf(seat) < 1) return;
   const peer = seat.peer;
-  H.banned.ban(peer, seat.cid);
+  H.banned.ban(peer, seat.cid, seat.pid);
+  if (seat.pid) writeBannedPids(sessionStorage, BANNED_PIDS_KEY, H.banned.pids());
   if (peer) {
     hostConn?.send({ type: "kicked" }, peer);
     const link = hostConn?.links.get(peer);
@@ -974,10 +1009,23 @@ function hostMessage({ message, from }) {
   const i = seatOf(from);
   if (i > 0) H.seats[i].heard = Date.now();
   switch (message.type) {
-    case "hello":
-      if (message.v !== PROTOCOL_VERSION) hostConn.send({ type: "reload" }, from);
-      else if (i > 0) hostConn.send(snapshot(i), from);
+    case "hello": {
+      const waiting = pendingLinks.take(from);
+      if (message.v !== PROTOCOL_VERSION) {
+        hostConn.send({ type: "reload" }, from);
+        if (waiting) {
+          const link = hostConn.links.get(from);
+          setTimeout(() => link && hostConn.drop(link), 300);
+        }
+        break;
+      }
+      // Only a link that was waiting for its hello is seated; the pid is read
+      // here and kept on the seat, never relayed, shown or logged.
+      if (waiting) seatGuest(from, waiting.metadata, validPlayerId(message.pid));
+      const k = seatOf(from);
+      if (k > 0) hostConn.send(snapshot(k), from);
       break;
+    }
     case "act":
       if (i > 0 && typeof message.act === "string") hostAct(i, { act: message.act, a: message.a, b: message.b });
       break;
@@ -985,6 +1033,7 @@ function hostMessage({ message, from }) {
       if (i > 0) hostChat(i, message.text);
       break;
     case "bye":
+      pendingLinks.remove(from);
       guestGone(from);
       break;
     default:
@@ -1004,8 +1053,17 @@ async function startHosting(onlineCode) {
     H.online = true;
     H.options.level = MATCH_LEVEL;
     H.size = match?.size ?? null;
+    clearBannedPids(sessionStorage, BANNED_PIDS_KEY);
   }
-  H ??= loadParty() ?? freshParty();
+  if (!H) {
+    // Re-hosting the same code after a reload keeps its bans (loadParty
+    // restores them); a brand-new party starts with none.
+    H = loadParty();
+    if (!H) {
+      H = freshParty();
+      clearBannedPids(sessionStorage, BANNED_PIDS_KEY);
+    }
+  }
   if (!H.online) {
     const stored = store.get(HOST_CODE_KEY);
     H.code ??= isValidCode(stored) ? stored : generateCode();
@@ -1036,7 +1094,10 @@ async function startHosting(onlineCode) {
     renderStatus(detail);
   });
   hostConn.addEventListener("join", ({ detail }) => guestJoined(detail.id, detail.metadata));
-  hostConn.addEventListener("leave", ({ detail }) => guestGone(detail.id));
+  hostConn.addEventListener("leave", ({ detail }) => {
+    pendingLinks.remove(detail.id);
+    guestGone(detail.id);
+  });
   hostConn.addEventListener("message", ({ detail }) => hostMessage(detail));
   hostTimers = [setInterval(hostTick, 500), setInterval(broadcast, 50)];
   if (H.online && H.phase === "lobby" && typeof onlineCode === "string") {
@@ -1052,6 +1113,7 @@ async function startHosting(onlineCode) {
 }
 
 function stopHosting() {
+  pendingLinks.clear();
   clearTimeout(autoStartTimer);
   autoStartTimer = null;
   hostTimers.forEach(clearInterval);
@@ -1064,6 +1126,8 @@ async function restartWithFreshCode() {
   stopHosting();
   store.remove(HOST_CODE_KEY);
   if (H) H.code = null;
+  if (H) H.banned = makeBanList();
+  clearBannedPids(sessionStorage, BANNED_PIDS_KEY);
   await startHosting();
 }
 
@@ -1149,6 +1213,7 @@ function hostLeave() {
   match = null;
   chat.reset();
   clearOnlineMatch();
+  clearBannedPids(sessionStorage, BANNED_PIDS_KEY);
   try {
     sessionStorage.removeItem(PARTY_KEY);
   } catch {
@@ -1599,6 +1664,7 @@ function matchReset() {
   resumedGuest = false;
   chat.reset();
   clearOnlineMatch();
+  clearBannedPids(sessionStorage, BANNED_PIDS_KEY);
   try {
     sessionStorage.removeItem(PARTY_KEY);
   } catch {
@@ -1677,6 +1743,7 @@ export function resumeParty() {
       wasOnline = false;
     }
     if (wasOnline && online?.role !== "host") {
+      clearBannedPids(sessionStorage, BANNED_PIDS_KEY);
       try {
         sessionStorage.removeItem(PARTY_KEY);
       } catch {
