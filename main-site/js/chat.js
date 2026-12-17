@@ -71,6 +71,15 @@ export function clearBannedPids(storage, key) {
   }
 }
 
+// The seat a returning guest owns (seat 0 is the host): the same player id,
+// else the same client key unless the seat knows a different player id. -1
+// when none, so a newcomer never takes over another player's seat.
+export function findSeat(seats, cid, pid) {
+  return seats.findIndex(
+    (s, i) => i > 0 && ((pid && s.pid === pid) || (cid && s.cid === cid && (!s.pid || s.pid === pid)))
+  );
+}
+
 // Links that have connected but not yet said hello. A guest takes no seat and
 // shows in no list until its hello passes the ban check; one that never says
 // hello is dropped after `waitMs`. Timers are injectable for the tests.

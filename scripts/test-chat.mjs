@@ -117,6 +117,16 @@ const many = Array.from({ length: 60 }, (_, i) => `pid-${String(i).padStart(4, "
 chat.writeBannedPids(session, "uwusort.bannedPids", many);
 check(JSON.parse(session.data["uwusort.bannedPids"]).length === 50, "stored bans capped at 50");
 
+/* seats: a returning guest keeps its own seat, a third device never takes one */
+const seats = [{ cid: "h" }, { cid: "c1", pid: "pid-aaaa-1111" }, { cid: "c2", pid: "pid-bbbb-2222" }, { cid: "c3" }];
+check(chat.findSeat(seats, "c1", "pid-aaaa-1111") === 1, "same client and player id: own seat");
+check(chat.findSeat(seats, "zz", "pid-bbbb-2222") === 2, "same player id on a new client key: own seat");
+check(chat.findSeat(seats, "c1", "pid-other-9999") === -1, "known client key, other player id: not seated");
+check(chat.findSeat(seats, "c1", undefined) === -1, "no player id while the seat has one: a different player");
+check(chat.findSeat(seats, "c3", "pid-cccc-3333") === 3, "seat restored without a player id is claimed by its client key");
+check(chat.findSeat(seats, "h", "pid-hhhh-0000") === -1, "the host's seat is never claimed");
+check(chat.findSeat(seats, "", "") === -1, "nothing to match on");
+
 if (failures) {
   console.error(`${failures} failed`);
   process.exit(1);
