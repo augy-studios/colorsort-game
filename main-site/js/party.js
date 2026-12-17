@@ -36,7 +36,7 @@ import {
 } from "./p2p.js";
 import { qrToSvg } from "./qr.js";
 import * as chat from "./chat.js";
-import { clearBannedPids, findSeat, makeBanList, makePendingLinks, makeRateLimit, readBannedPids, relayChat, writeBannedPids } from "./chat.js";
+import { clearBannedPids, findSeat, partyFresh, makeBanList, makePendingLinks, makeRateLimit, readBannedPids, relayChat, writeBannedPids } from "./chat.js";
 import { validPlayerId } from "./player-id.js";
 import { chatEnabled, cleanChat } from "./chat-core.js";
 import { MatchSearch, formatWait } from "./matchmaking.js";
@@ -151,6 +151,11 @@ const STATUS_TEXT = {
 };
 
 function renderStatus(detail) {
+  if (reopenNote && role === "host" && (detail.status === "waiting" || detail.status === "connected")) {
+    $("partyStatus").textContent = reopenNote;
+    $("partyStatus").classList.remove("error");
+    return;
+  }
   if (rejoin && detail.status !== "connected" && detail.status !== "idle") {
     $("partyStatus").textContent = "Host disconnected. Reconnecting.";
     $("partyStatus").classList.remove("error");
@@ -564,6 +569,8 @@ let hostConn = null;
 let H = null; // the host's party
 let retriedTaken = false;
 let reopenUntil = 0; // after a reload: keep trying for the same code until then
+let reopenNote = ""; // shown while a reopened party waits
+let resumedParty = false; // this load is reopening a saved party
 let hostTimers = [];
 
 function freshParty() {
@@ -657,6 +664,7 @@ function saveParty() {
     size: H.size ?? null,
     ranked: H.ranked ?? null,
     banned: H.banned.cids(),
+    at: Date.now(),
   };
   // Seen now: an online match stays reopenable while it is in use.
   if (H.online && role === "host") {
@@ -1080,6 +1088,8 @@ async function startHosting(onlineCode) {
     store.set(HOST_CODE_KEY, H.code);
   }
   showCode(H.code);
+  if (resumedParty && !H.online) reopenNote = `Reopened your game. Players can rejoin with code ${H.code}.`;
+  resumedParty = false;
   saveParty();
   broadcast();
 
@@ -1133,6 +1143,7 @@ function stopHosting(linger = false) {
 }
 
 async function restartWithFreshCode() {
+  reopenNote = "";
   stopHosting();
   store.remove(HOST_CODE_KEY);
   if (H) H.code = null;
@@ -1218,6 +1229,7 @@ function hostLeave() {
     return;
   }
   hostConn?.send({ type: "bye" });
+  reopenNote = "";
   stopHosting(true);
   H = null;
   role = null;
@@ -1748,6 +1760,7 @@ function resumeGuest(d) {
 // Leaves whatever an online match had started and offers another search.
 function matchReset() {
   myRun = null;
+  reopenNote = "";
   stopHosting();
   H = null;
   const old = guest;
@@ -1832,6 +1845,24 @@ export function resumeParty() {
   // An online match older than its window is not reopened.
   const online = readOnlineMatch();
   if (saved) {
+    let at = NaN;
+    try {
+      at = JSON.parse(saved).at;
+    } catch {
+      at = NaN;
+    }
+    if (!partyFresh(at)) {
+      // Too old to reopen: forgotten.
+      clearBannedPids(sessionStorage, BANNED_PIDS_KEY);
+      try {
+        sessionStorage.removeItem(PARTY_KEY);
+      } catch {
+        // Nothing kept.
+      }
+      saved = null;
+    }
+  }
+  if (saved) {
     let wasOnline = false;
     try {
       wasOnline = JSON.parse(saved).online === true;
@@ -1849,6 +1880,7 @@ export function resumeParty() {
       return false;
     }
     reopenUntil = Date.now() + JOIN_GIVE_UP_MS;
+    resumedParty = true;
     showView("party");
     startHosting();
     return true;
@@ -1951,7 +1983,10 @@ export function initParty({ board: b, replayer: r }) {
 
   // The page is going away: tell the guests, so they rejoin the reopened code.
   window.addEventListener("pagehide", () => {
-    if (role === "host" && hostConn) hostConn.send({ type: "host-reload" });
+    if (role !== "host" || !hostConn) return;
+    // Seen now, so a reload inside the window reopens it.
+    if (H && (H.phase === "game" || H.seats.some((s, i) => i > 0 && s.connected))) saveParty();
+    hostConn.send({ type: "host-reload" });
   });
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState !== "visible") return;

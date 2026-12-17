@@ -127,6 +127,12 @@ check(chat.findSeat(seats, "c3", "pid-cccc-3333") === 3, "seat restored without 
 check(chat.findSeat(seats, "h", "pid-hhhh-0000") === -1, "the host's seat is never claimed");
 check(chat.findSeat(seats, "", "") === -1, "nothing to match on");
 
+/* a saved party reopens for 15 minutes only */
+check(chat.partyFresh(1000, 1000 + 60000) === true, "a party saved a minute ago reopens");
+check(chat.partyFresh(1000, 1000 + 15 * 60 * 1000) === false, "a party saved 15 minutes ago does not");
+check(chat.partyFresh(undefined) === false && chat.partyFresh("x") === false, "no timestamp: not reopened");
+check(chat.partyFresh(5000, 1000) === false, "a timestamp from the future is not trusted");
+
 if (failures) {
   console.error(`${failures} failed`);
   process.exit(1);
