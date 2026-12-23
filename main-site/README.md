@@ -18,6 +18,16 @@ the files are served as they are, and `api/` holds the serverless functions.
 | `images/` | Manifest screenshots. |
 | `UCS-main.png`, `UCS-192.png`, `UCS-512.png`, `favicon.ico` | The icon, kept inside the circle a round mask leaves. |
 
+## Liquid glass
+
+The edge tray, the chat and the dialogs are liquid glass, to
+`docs/liquid-glass-spec.md` at the repo root: they bend the page behind them
+in Chromium, and are frosted with lit edges elsewhere. The game card and the
+replay controls are content, so they stay plain. `js/glass-page.js` and
+`css/liquid-glass.css` are copied from the spec unchanged; `js/glass.js` says
+what is glass here. Graphics Low in Settings brings back the plain frosted
+glass.
+
 ## js
 
 Every file here is precached; `scripts/check-precache.mjs` fails if one is

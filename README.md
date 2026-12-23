@@ -39,8 +39,9 @@ main-site/       the site Vercel deploys, including api/
 `docs/` holds the specs: `uwuapps-theme.md` and
 `uwuapps-retrofit-time-mode.md` (theme, with time-based mode),
 `update-bar-spec.md` (the update prompt), `edge-tray-spec.md` (the tray of
-buttons top right), `STUN-p2p-spec.md` (party pairing) and
-`CFTURN-p2p-spec.md` (the relay fallback on top of it).
+buttons top right), `STUN-p2p-spec.md` (party pairing),
+`CFTURN-p2p-spec.md` (the relay fallback on top of it), and
+`liquid-glass-spec.md` (the liquid glass).
 `main-site/README.md` covers the app itself.
 
 ## First setup

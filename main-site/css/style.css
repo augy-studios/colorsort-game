@@ -1307,3 +1307,46 @@ code {
 @media (prefers-reduced-motion: reduce) {
   .chat-panel { animation: none; }
 }
+
+/* ---- liquid glass, per docs/liquid-glass-spec.md ---- */
+/* Content in the page is plain, not glass. */
+.card,
+.replay-bar,
+.noscript {
+  background: var(--card);
+  box-shadow: var(--card-shadow);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+/* Dimming only, or the dialog's glass has nothing but the dimming to bend. */
+.liquid-glass .modal-backdrop {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  transition: background-color 0.2s ease, visibility 0s linear 0s;
+}
+.liquid-glass .modal-backdrop.hidden {
+  opacity: 1;
+  background-color: transparent;
+  transition: background-color 0.18s ease, visibility 0s linear 0.18s;
+}
+
+/* A little more tint, so muted text on a panel keeps 4.5:1. */
+.liquid-glass :is(.modal, .chat-panel) { --lens-tint-large: color-mix(in srgb, var(--bg) 86%, transparent); }
+
+/* The tray keeps its own slide and unroll, which the glass would replace. */
+.liquid-glass .tray-tab[data-lens] {
+  transition: border-radius var(--tray-time) var(--tray-ease), scale 0.35s cubic-bezier(0.3, 1.9, 0.5, 1), background-color 0.2s ease;
+}
+.liquid-glass .tray-buttons > [data-lens] {
+  transition:
+    opacity calc(var(--tray-time) * 0.8) ease,
+    translate var(--tray-time) var(--tray-ease),
+    scale var(--tray-time) var(--tray-ease),
+    background-color 0.2s ease;
+  transition-delay: calc(var(--i, 0) * 18ms), calc(var(--i, 0) * 18ms), calc(var(--i, 0) * 18ms), 0s;
+}
+.liquid-glass .tray.collapsed .tray-buttons > [data-lens] { transition-delay: 0s; }
+@media (prefers-reduced-motion: reduce) {
+  .liquid-glass :is(.tray-tab, .tray-buttons > *)[data-lens] { transition-duration: 0.001ms; transition-delay: 0s; }
+}
