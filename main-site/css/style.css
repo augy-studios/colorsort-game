@@ -1131,6 +1131,9 @@ code {
     body:not(.tray-open) .brand { padding-right: calc(24px + 10px - 10px); }
   }
   .card { padding: 14px 8px; }
+  /* The tray's tab floats over the card's edge as the page scrolls, so the
+     menus keep their words clear of it. The board keeps its full width. */
+  .card:has(> #setup:not([hidden], .hidden)) { padding-inline: 20px; }
   .hud-value { font-size: 1rem; }
   .final-stats { grid-template-columns: repeat(2, 1fr); }
   .mode-toggle.thirds .mode-btn { font-size: 0.78rem; padding: 8px 4px; }

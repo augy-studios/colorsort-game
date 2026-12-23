@@ -40,7 +40,7 @@
 //    and cached TURN credentials (docs/CFTURN-p2p-spec.md) are a spending
 //    token that expires.
 
-const VERSION = "uwusort-v21";
+const VERSION = "uwusort-v22";
 
 const SHELL = `uwusort-shell-${VERSION}`;
 
